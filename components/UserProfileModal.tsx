@@ -21,7 +21,7 @@ import {
   truncateNpub,
   getErrorMessage,
 } from "@/lib/utils/format";
-import { getEventLink, getProfileLink } from "@/lib/utils/links";
+import { getMutedEventLink, getMutedNevent, getProfileLink } from "@/lib/utils/links";
 import { copyToClipboard } from "@/lib/utils/clipboard";
 import { getRelays } from "@/lib/utils/relays";
 import { useStore } from "@/lib/store";
@@ -375,6 +375,13 @@ export default function UserProfileModal({
       return eventRef;
     }
   };
+
+  // The muted person wrote the referenced note, so their pubkey goes in as
+  // the nevent author; the relay hint comes from the mute entry when it has one.
+  const getMutedEventHints = () => ({
+    author: mutedItem?.value,
+    relay: mutedItem?.eventRelay,
+  });
 
   const resolveEventRef = async (input: string): Promise<string | null> => {
     const trimmed = input.trim();
@@ -789,20 +796,30 @@ export default function UserProfileModal({
                   {mutedItem?.eventRef && (
                     <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-gray-600 dark:text-gray-400">
                       <a
-                        href={getEventLink(mutedItem.eventRef)}
+                        href={getMutedEventLink(
+                          mutedItem.eventRef,
+                          getMutedEventHints(),
+                        )}
                         target="_blank"
                         rel="noopener noreferrer"
                         className="inline-flex items-center gap-1 text-blue-600 dark:text-blue-400 hover:underline break-all"
                         title="View related event"
                       >
                         <ExternalLink size={12} />
-                        {getEventDisplay(mutedItem.eventRef).slice(0, 20)}...
+                        {getMutedNevent(
+                          mutedItem.eventRef,
+                          getMutedEventHints(),
+                        ).slice(0, 20)}
+                        ...
                       </a>
                       <button
                         onClick={() => {
                           if (!mutedItem?.eventRef) return;
                           handleCopy(
-                            getEventDisplay(mutedItem.eventRef),
+                            getMutedNevent(
+                              mutedItem.eventRef,
+                              getMutedEventHints(),
+                            ),
                             "event-ref",
                           );
                         }}

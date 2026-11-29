@@ -57,6 +57,31 @@ export function getPostedNevent(
 }
 
 /**
+ * The nevent for a muted note. A mute's `p` entry names the note's author,
+ * and a relay hint may sit after the note id in the tag, so the nevent
+ * carries both and a client can find the note even when it lives on a
+ * stream's relays instead of general ones.
+ */
+export function getMutedNevent(
+  eventId: string,
+  hints: { author?: string; relay?: string } = {},
+): string {
+  return getPostedNevent(eventId, {
+    author: hints.author,
+    relays: hints.relay ? [hints.relay] : undefined,
+  });
+}
+
+/** Link to a muted note on Jumble, with its author and relay hints. */
+export function getMutedEventLink(
+  eventId: string,
+  hints: { author?: string; relay?: string } = {},
+): string {
+  const nevent = getMutedNevent(eventId, hints);
+  return nevent ? `${JUMBLE}/notes/${nevent}` : "#";
+}
+
+/**
  * Generate a link to view a NIP-56 report event on njump. Jumble has no
  * view for kind:1984 events, so report links need a viewer that renders
  * arbitrary event kinds.

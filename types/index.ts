@@ -8,6 +8,7 @@ export interface MutedPubkey {
   value: string; // hex pubkey
   reason?: string;
   eventRef?: string; // hex event ID (converted from nevent/note)
+  eventRelay?: string; // relay hint seen with eventRef (wss:// or ws://)
   private?: boolean; // true = encrypted in content, false/undefined = public in tags
 }
 
@@ -16,6 +17,7 @@ export interface MutedWord {
   value: string;
   reason?: string;
   eventRef?: string; // hex event ID (converted from nevent/note)
+  eventRelay?: string; // relay hint seen with eventRef (wss:// or ws://)
   private?: boolean; // true = encrypted in content, false/undefined = public in tags
 }
 
@@ -24,6 +26,7 @@ export interface MutedTag {
   value: string; // hashtag without #
   reason?: string;
   eventRef?: string; // hex event ID (converted from nevent/note)
+  eventRelay?: string; // relay hint seen with eventRef (wss:// or ws://)
   private?: boolean; // true = encrypted in content, false/undefined = public in tags
 }
 

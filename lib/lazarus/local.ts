@@ -1,6 +1,6 @@
 import type { Event } from "nostr-tools";
 import type { MuteList, Profile, RelayListMetadata } from "@/types";
-import { extractTagEventRef, extractTagReason } from "@/lib/utils/nostrHelpers";
+import { extractTagEventRef, extractTagEventRelay, extractTagReason } from "@/lib/utils/nostrHelpers";
 import { uniqueRelayUrls } from "./relays";
 
 // Conversions from a restored event to the app's own copies, so the next edit
@@ -16,6 +16,7 @@ export function muteListFromTags(
     if (!value) return;
     const reason = extractTagReason(rest);
     const eventRef = extractTagEventRef(rest);
+    const eventRelay = extractTagEventRelay(rest);
     switch (type) {
       case "p":
         list.pubkeys.push({
@@ -23,6 +24,7 @@ export function muteListFromTags(
           value,
           reason,
           eventRef,
+          eventRelay,
           private: isPrivate,
         });
         break;
@@ -32,6 +34,7 @@ export function muteListFromTags(
           value,
           reason,
           eventRef,
+          eventRelay,
           private: isPrivate,
         });
         break;
@@ -41,6 +44,7 @@ export function muteListFromTags(
           value,
           reason,
           eventRef,
+          eventRelay,
           private: isPrivate,
         });
         break;

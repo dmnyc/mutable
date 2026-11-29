@@ -3,6 +3,8 @@ import { nip19 } from "nostr-tools";
 import {
   getEventLink,
   getJumbleProfileLink,
+  getMutedEventLink,
+  getMutedNevent,
   getPostedNoteLink,
   getProfileLink,
 } from "@/lib/utils/links";
@@ -77,6 +79,38 @@ describe("getPostedNoteLink", () => {
       expect(decoded.data.id).toBe(EVENT);
       expect(decoded.data.author).toBe(PUBKEY);
       expect(decoded.data.relays).toHaveLength(3);
+    }
+  });
+});
+
+describe("getMutedEventLink / getMutedNevent", () => {
+  it("links a muted note as an nevent with the entry's author and relay hint", () => {
+    const link = getMutedEventLink(EVENT, {
+      author: PUBKEY,
+      relay: "wss://r.example",
+    });
+    expect(link).toBe(
+      `https://jumble.social/notes/${getMutedNevent(EVENT, {
+        author: PUBKEY,
+        relay: "wss://r.example",
+      })}`,
+    );
+    const decoded = nip19.decode(link.split("/notes/")[1]);
+    expect(decoded.type).toBe("nevent");
+    if (decoded.type === "nevent") {
+      expect(decoded.data.id).toBe(EVENT);
+      expect(decoded.data.author).toBe(PUBKEY);
+      expect(decoded.data.relays).toEqual(["wss://r.example"]);
+    }
+  });
+
+  it("still carries the author when the entry has no relay hint", () => {
+    const decoded = nip19.decode(getMutedNevent(EVENT, { author: PUBKEY }));
+    expect(decoded.type).toBe("nevent");
+    if (decoded.type === "nevent") {
+      expect(decoded.data.id).toBe(EVENT);
+      expect(decoded.data.author).toBe(PUBKEY);
+      expect(decoded.data.relays ?? []).toHaveLength(0);
     }
   });
 });

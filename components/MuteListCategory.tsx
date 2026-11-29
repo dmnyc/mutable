@@ -29,7 +29,7 @@ import {
 import { useAuth } from "@/hooks/useAuth";
 import { orderMuteItems, type MuteSortOrder } from "@/lib/muteAddedAt";
 import { truncateNpub } from "@/lib/utils/format";
-import { getEventLink } from "@/lib/utils/links";
+import { getEventLink, getMutedEventLink, getMutedNevent } from "@/lib/utils/links";
 import { copyToClipboard } from "@/lib/utils/clipboard";
 import UserSearchInput from "./UserSearchInput";
 import ProfileAvatar from "./ProfileAvatar";
@@ -659,7 +659,12 @@ export default function MuteListCategory({
                           )}
                           {item.type !== "thread" && item.eventRef && (
                             <a
-                              href={getEventLink(item.eventRef)}
+                              href={getMutedEventLink(item.eventRef, {
+                                // The muted person wrote the referenced note
+                                author:
+                                  item.type === "pubkey" ? item.value : undefined,
+                                relay: item.eventRelay,
+                              })}
                               target="_blank"
                               rel="noopener noreferrer"
                               onClick={(e) => e.stopPropagation()}
@@ -679,7 +684,12 @@ export default function MuteListCategory({
                                   d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14"
                                 />
                               </svg>
-                              {hexToNote(item.eventRef).slice(0, 16)}...
+                              {getMutedNevent(item.eventRef, {
+                                author:
+                                  item.type === "pubkey" ? item.value : undefined,
+                                relay: item.eventRelay,
+                              }).slice(0, 16)}
+                              ...
                             </a>
                           )}
                         </div>
