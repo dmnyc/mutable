@@ -30,7 +30,11 @@ import {
 } from "@/types";
 import { useStore } from "./store";
 import { Signer } from "./signers";
-import { extractTagReason, extractTagEventRef } from "@/lib/utils/nostrHelpers";
+import {
+  extractTagReason,
+  extractTagEventRef,
+  extractTagEventRelay,
+} from "@/lib/utils/nostrHelpers";
 import {
   brainstormCountEvents,
   brainstormMetadata,
@@ -460,6 +464,7 @@ async function decryptPrivateMutes(
       const [tagType, value, ...rest] = tag;
       const reason = extractTagReason(rest);
       const eventRef = extractTagEventRef(rest);
+      const eventRelay = extractTagEventRelay(rest);
 
       switch (tagType) {
         case "p":
@@ -468,6 +473,7 @@ async function decryptPrivateMutes(
             value,
             reason,
             eventRef,
+            eventRelay,
             private: true,
           });
           break;
@@ -477,6 +483,7 @@ async function decryptPrivateMutes(
             value,
             reason,
             eventRef,
+            eventRelay,
             private: true,
           });
           break;
@@ -486,6 +493,7 @@ async function decryptPrivateMutes(
             value,
             reason,
             eventRef,
+            eventRelay,
             private: true,
           });
           break;
@@ -525,6 +533,7 @@ export async function parseMuteListEvent(
     const [tagType, value, ...rest] = tag;
     const reason = extractTagReason(rest);
     const eventRef = extractTagEventRef(rest);
+    const eventRelay = extractTagEventRelay(rest);
 
     switch (tagType) {
       case "p":
@@ -533,6 +542,7 @@ export async function parseMuteListEvent(
           value,
           reason,
           eventRef,
+          eventRelay,
           private: false,
         });
         break;
@@ -542,6 +552,7 @@ export async function parseMuteListEvent(
           value,
           reason,
           eventRef,
+          eventRelay,
           private: false,
         });
         break;
@@ -557,6 +568,7 @@ export async function parseMuteListEvent(
             value,
             reason,
             eventRef,
+            eventRelay,
             private: false,
           });
         }
@@ -626,6 +638,10 @@ export function muteListToTags(muteList: MuteList): string[][] {
     // Add eventRef if present
     if (item.eventRef) {
       tag.push(item.eventRef);
+      // Keep the relay hint seen with the event, so the reference stays findable
+      if (item.eventRelay) {
+        tag.push(item.eventRelay);
+      }
     }
     tags.push(tag);
   });
@@ -639,6 +655,9 @@ export function muteListToTags(muteList: MuteList): string[][] {
     // Add eventRef if present
     if (item.eventRef) {
       tag.push(item.eventRef);
+      if (item.eventRelay) {
+        tag.push(item.eventRelay);
+      }
     }
     tags.push(tag);
   });
@@ -652,6 +671,9 @@ export function muteListToTags(muteList: MuteList): string[][] {
     // Add eventRef if present
     if (item.eventRef) {
       tag.push(item.eventRef);
+      if (item.eventRelay) {
+        tag.push(item.eventRelay);
+      }
     }
     tags.push(tag);
   });

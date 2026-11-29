@@ -3,16 +3,30 @@ export function isEventId(str: string): boolean {
   return /^[0-9a-f]{64}$/i.test(str);
 }
 
+/** Check if a string is a websocket relay URL (the hint after an event id). */
+export function isRelayUrl(str: string): boolean {
+  return str.startsWith("wss://") || str.startsWith("ws://");
+}
+
 /** Extract reason from tag rest fields (skips relay URLs and event IDs). */
 export function extractTagReason(rest: string[]): string | undefined {
-  return rest.find(
-    (item) => !item.startsWith("wss://") && !isEventId(item),
-  );
+  return rest.find((item) => !isRelayUrl(item) && !isEventId(item));
 }
 
 /** Extract event reference (hex event ID) from tag rest fields. */
 export function extractTagEventRef(rest: string[]): string | undefined {
   return rest.find((item) => isEventId(item));
+}
+
+/**
+ * Extract the relay hint that follows an event reference, when the value
+ * right after the event id is a websocket relay URL.
+ */
+export function extractTagEventRelay(rest: string[]): string | undefined {
+  const eventIndex = rest.findIndex((item) => isEventId(item));
+  if (eventIndex === -1) return undefined;
+  const hint = rest[eventIndex + 1];
+  return hint !== undefined && isRelayUrl(hint) ? hint : undefined;
 }
 
 /** Wrap an async operation with a timeout. */
