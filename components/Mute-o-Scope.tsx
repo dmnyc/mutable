@@ -35,7 +35,7 @@ import {
   hexToNpub,
   npubToHex,
   searchProfiles,
-  getExpandedRelayList,
+  getMuteScanRelayList,
   fetchProfile,
   fetchNoteCount,
   type NoteCountResult,
@@ -330,8 +330,10 @@ export default function MuteOScope() {
       setNoteCount(null);
       setProgress("Searching network for public mute lists...");
 
-      // Use expanded relay list for better coverage
-      const expandedRelays = getExpandedRelayList(relays);
+      // Use the wide scan set: defaults + user relays + the archival tail.
+      // Stale copies the tail serves are dropped by the scan's verification
+      // pass, so breadth adds coverage without adding false positives.
+      const expandedRelays = getMuteScanRelayList(relays);
 
       // Kick off the note count alongside the mute scan. It's only needed for
       // the ratio, so it must never block or fail the primary result.
@@ -719,7 +721,7 @@ export default function MuteOScope() {
                         setShowProfileResults(true);
                       }
                     }}
-                    placeholder="Enter username, NIP-05, npub, nprofile, or pubkey..."
+                    placeholder="Enter name, NIP-05, npub, nprofile, or pubkey..."
                     className="w-full px-4 py-3 pr-10 bg-white dark:bg-gray-700 border border-gray-300 dark:border-gray-600 rounded-lg text-gray-900 dark:text-white text-lg"
                     disabled={searching}
                   />
@@ -1345,13 +1347,13 @@ export default function MuteOScope() {
                           <Copy size={16} />
                         </button>
 
-                        {/* View on Nostr Archives */}
+                        {/* View on Jumble */}
                         <a
                           href={getProfileLink(muteal.mutedBy)}
                           target="_blank"
                           rel="noopener noreferrer"
                           className="p-2 text-blue-600 dark:text-blue-400 hover:bg-gray-200 dark:hover:bg-gray-600 rounded transition-colors"
-                          title="View on Nostr Archives"
+                          title="View on Jumble"
                         >
                           <ExternalLink size={16} />
                         </a>

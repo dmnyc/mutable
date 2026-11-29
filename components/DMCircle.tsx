@@ -82,6 +82,9 @@ export default function DMCircle({
       `https://images.weserv.nl/?url=${encodeURIComponent(url)}&w=100&h=100`,
       `https://wsrv.nl/?url=${encodeURIComponent(url)}&w=200&h=200`, // Try larger size
       `https://images.weserv.nl/?url=${encodeURIComponent(url)}&w=200&h=200`,
+      // Direct load last — dicebear and most picture hosts serve CORS
+      // headers, so this works even when the proxies are rate-limiting.
+      url,
     ];
 
     for (const proxyUrl of proxies) {
@@ -775,7 +778,8 @@ export default function DMCircle({
               )}
             </div>
             <div className="text-xs text-gray-300">
-              {hoveredContact.title} · {hoveredContact.totalCount} exchanges
+              {hoveredContact.title} · {hoveredContact.totalCount}{" "}
+              exchange{hoveredContact.totalCount === 1 ? "" : "s"}
             </div>
           </div>
         )}
@@ -895,7 +899,8 @@ export default function DMCircle({
 
       {/* Info */}
       <p className="text-center text-sm text-gray-500 dark:text-gray-400">
-        Showing top {displayContacts.length} contacts by recent activity
+        Showing top {displayContacts.length}{" "}
+        contact{displayContacts.length === 1 ? "" : "s"} by recent activity
         {contacts.length > 36 && ` (${contacts.length} total)`}
       </p>
 

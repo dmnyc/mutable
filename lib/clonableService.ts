@@ -23,7 +23,11 @@ import {
   FOLLOW_LIST_KIND,
 } from "@/types";
 import { NsecSigner } from "./signers/NsecSigner";
-import { extractTagReason, extractTagEventRef } from "@/lib/utils/nostrHelpers";
+import {
+  extractTagReason,
+  extractTagEventRef,
+  extractTagEventRelay,
+} from "@/lib/utils/nostrHelpers";
 
 export interface RawListEvent {
   tags: string[][];
@@ -211,16 +215,17 @@ function parseMuteEventPublicTags(event: Event): MuteList {
     const [tagType, value, ...rest] = tag;
     const reason = extractTagReason(rest);
     const eventRef = extractTagEventRef(rest);
+    const eventRelay = extractTagEventRelay(rest);
 
     switch (tagType) {
       case "p":
-        muteList.pubkeys.push({ type: "pubkey", value, reason, eventRef, private: false });
+        muteList.pubkeys.push({ type: "pubkey", value, reason, eventRef, eventRelay, private: false });
         break;
       case "word":
-        muteList.words.push({ type: "word", value, reason, eventRef, private: false });
+        muteList.words.push({ type: "word", value, reason, eventRef, eventRelay, private: false });
         break;
       case "t":
-        muteList.tags.push({ type: "tag", value, reason, eventRef, private: false });
+        muteList.tags.push({ type: "tag", value, reason, eventRef, eventRelay, private: false });
         break;
       case "e":
         muteList.threads.push({ type: "thread", value, reason, private: false });
@@ -274,16 +279,17 @@ async function decryptPrivateMutesWithSigner(
     const [tagType, value, ...rest] = tag;
     const reason = extractTagReason(rest);
     const eventRef = extractTagEventRef(rest);
+    const eventRelay = extractTagEventRelay(rest);
 
     switch (tagType) {
       case "p":
-        privateMutes.pubkeys.push({ type: "pubkey", value, reason, eventRef, private: true });
+        privateMutes.pubkeys.push({ type: "pubkey", value, reason, eventRef, eventRelay, private: true });
         break;
       case "word":
-        privateMutes.words.push({ type: "word", value, reason, eventRef, private: true });
+        privateMutes.words.push({ type: "word", value, reason, eventRef, eventRelay, private: true });
         break;
       case "t":
-        privateMutes.tags.push({ type: "tag", value, reason, eventRef, private: true });
+        privateMutes.tags.push({ type: "tag", value, reason, eventRef, eventRelay, private: true });
         break;
       case "e":
         privateMutes.threads.push({ type: "thread", value, reason, private: true });

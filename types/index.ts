@@ -8,6 +8,7 @@ export interface MutedPubkey {
   value: string; // hex pubkey
   reason?: string;
   eventRef?: string; // hex event ID (converted from nevent/note)
+  eventRelay?: string; // relay hint seen with eventRef (wss:// or ws://)
   private?: boolean; // true = encrypted in content, false/undefined = public in tags
 }
 
@@ -16,6 +17,7 @@ export interface MutedWord {
   value: string;
   reason?: string;
   eventRef?: string; // hex event ID (converted from nevent/note)
+  eventRelay?: string; // relay hint seen with eventRef (wss:// or ws://)
   private?: boolean; // true = encrypted in content, false/undefined = public in tags
 }
 
@@ -24,6 +26,7 @@ export interface MutedTag {
   value: string; // hashtag without #
   reason?: string;
   eventRef?: string; // hex event ID (converted from nevent/note)
+  eventRelay?: string; // relay hint seen with eventRef (wss:// or ws://)
   private?: boolean; // true = encrypted in content, false/undefined = public in tags
 }
 
@@ -72,7 +75,7 @@ export interface UserSession {
   pubkey: string;
   relays: string[];
   connected: boolean;
-  signerType: "nip07" | "nip46" | null;
+  signerType: "nip07" | "nip46" | "ncryptsec" | "nsec" | null;
   relayListMetadata?: RelayListMetadata; // Cached NIP-65 relay list details
 }
 
@@ -144,7 +147,7 @@ export interface Profile {
   nip05?: string;
   lud16?: string;
   website?: string;
-  /** From nostrarchives search results, when it has one. Not part of kind:0. */
+  /** From Primal's cache alongside search results, when it has one. Not part of kind:0. */
   follower_count?: number;
 }
 
@@ -289,6 +292,18 @@ export interface DMContact {
   title?: string; // Fun title (BFF, Ghost, etc.)
 }
 
+// The public parts of a kind:4 event worth keeping per envelope — everything
+// a "raw JSON" view needs. The ciphertext content is public on relays; only
+// the plaintext it encrypts stays hidden.
+export interface DMRawEvent {
+  id: string;
+  pubkey: string; // event author (target for sent, counterparty for received)
+  created_at: number;
+  tags: string[][];
+  content?: string; // ciphertext
+  sig?: string;
+}
+
 // A single DM envelope, as observable WITHOUT decrypting the content.
 // Everything here is public metadata leaked by a NIP-04 (kind:4) event.
 export interface DMMessageMeta {
@@ -300,6 +315,7 @@ export interface DMMessageMeta {
   client?: string; // from a ["client", ...] tag, if the sender's app set one
   replyToEventId?: string; // from an ["e", ...] tag — reveals threading
   expiresAt?: number; // from an ["expiration", ...] tag (disappearing messages)
+  raw?: DMRawEvent; // full public event snapshot for the raw-JSON view
 }
 
 // Heatmap data point for DM activity

@@ -557,7 +557,7 @@ function DeletionRow({
   return (
     <div className="border border-gray-200 dark:border-gray-700 rounded-xl p-4 hover:border-gray-300 dark:hover:border-gray-600 transition-colors">
       {showRequester ? (
-        // Client-feed header — avatar, name linking out to Nostr Archives, a
+        // Client-feed header — avatar, name linking out to Jumble, a
         // copyable npub beside it, and the timestamp on the right, the
         // way a Nostr client lays out a note author.
         <div className="flex items-start gap-3">
@@ -1868,7 +1868,7 @@ export default function Redactable() {
                       onKeyPress={(e) => {
                         if (e.key === "Enter") handleSearch();
                       }}
-                      placeholder="Enter npub, NIP-05, or username..."
+                      placeholder="Enter npub, NIP-05, or name..."
                       className="w-full px-4 py-3 border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-red-500 focus:border-transparent dark:bg-gray-700 dark:text-white"
                     />
                     {showProfileResults && (

@@ -19,11 +19,13 @@ import {
   Link,
   MessageCircle,
 } from "lucide-react";
+import NoteReview from "@/components/system/NoteReview";
 import { DMAnalysis, DMContact, Profile } from "@/types";
 import UserProfileModal from "./UserProfileModal";
 import SnoopableGlasses from "./SnoopableGlasses";
 import DMLeaderboard from "./DMLeaderboard";
 import DMHeatmap from "./DMHeatmap";
+import DMInbox from "./DMInbox";
 import DMCircle from "./DMCircle";
 import {
   analyzeDMMetadata,
@@ -31,8 +33,14 @@ import {
   npubToHex,
   searchProfiles,
   fetchProfile,
+  fetchProfilesBulk,
+  fetchConversationEvents,
   publishTextNote,
 } from "@/lib/nostr";
+import {
+  dmEventToMeta,
+  mergeEnvelopesIntoHeatmap,
+} from "@/lib/dmEnvelopes";
 import {
   getDisplayName,
   truncateNpub,
@@ -63,14 +71,80 @@ export default function Snoopable() {
   const [copiedNote, setCopiedNote] = useState(false);
   const [selectedProfile, setSelectedProfile] = useState<Profile | null>(null);
   const [activeTab, setActiveTab] = useState<
-    "circle" | "leaderboard" | "heatmap"
+    "circle" | "leaderboard" | "heatmap" | "inbox"
   >("circle");
+  // Spam avoidance: contacts who wrote to the target but never got a reply
+  // can be hidden from the inbox, leaderboard and circle. Stats and the
+  // heatmap still count them — this only governs the views.
+  const [hideOneWay, setHideOneWay] = useState(true);
   const [showShareModal, setShowShareModal] = useState(false);
   const [includeNames, setIncludeNames] = useState(false);
   const [isPublishing, setIsPublishing] = useState(false);
+  // Preview step before anything is signed or published.
+  const [reviewingShare, setReviewingShare] = useState(false);
 
   const abortControllerRef = useRef<AbortController | null>(null);
   const searchTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+
+  // The analysis only fetches profiles for the top contacts, so drill-down
+  // rows for everyone else would show bare npubs. When a day is opened, bulk
+  // fetch its missing counterparties once and cache them here.
+  const [lazyProfiles, setLazyProfiles] = useState<Record<string, Profile>>({});
+  const requestedProfilesRef = useRef<Set<string>>(new Set());
+
+  // The global scan caps at the newest ~500 sent/received events, which can
+  // strip a thread's outbound side entirely. Expanding a thread deep-fetches
+  // that one conversation and merges it into the analysis.
+  const [deepFetching, setDeepFetching] = useState<string[]>([]);
+  const deepFetchedRef = useRef<Set<string>>(new Set());
+
+  const handleDeepFetchThread = async (counterparty: string) => {
+    if (!analysis || deepFetchedRef.current.has(counterparty)) return;
+    deepFetchedRef.current.add(counterparty);
+    setDeepFetching((prev) => [...prev, counterparty]);
+    try {
+      const { sent, received } = await fetchConversationEvents(
+        analysis.targetPubkey,
+        counterparty,
+        session?.relays ?? undefined,
+        250,
+      );
+      const metas = [
+        ...sent.map((event) => dmEventToMeta(event, "sent")),
+        ...received.map((event) => dmEventToMeta(event, "received")),
+      ];
+      setAnalysis((prev) =>
+        prev
+          ? { ...prev, heatmapData: mergeEnvelopesIntoHeatmap(prev.heatmapData, metas) }
+          : prev,
+      );
+    } catch (err) {
+      console.error("Conversation deep-fetch failed:", err);
+    } finally {
+      setDeepFetching((prev) => prev.filter((pk) => pk !== counterparty));
+    }
+  };
+
+  const handleRequestProfiles = async (pubkeys: string[]) => {
+    const toFetch = pubkeys.filter(
+      (pk) => !requestedProfilesRef.current.has(pk),
+    );
+    if (toFetch.length === 0) return;
+    toFetch.forEach((pk) => requestedProfilesRef.current.add(pk));
+
+    const fetched = await fetchProfilesBulk(
+      toFetch,
+      session?.relays ?? undefined,
+    );
+    if (fetched.size === 0) return;
+    setLazyProfiles((prev) => {
+      const next = { ...prev };
+      fetched.forEach((profile, pubkey) => {
+        next[pubkey] = profile;
+      });
+      return next;
+    });
+  };
 
   // Contact profiles keyed by pubkey, so the heatmap drill-down can name the
   // counterparty of each message without re-fetching anything.
@@ -82,8 +156,34 @@ export default function Snoopable() {
     if (analysis?.targetProfile) {
       map.set(analysis.targetPubkey, analysis.targetProfile);
     }
+    Object.entries(lazyProfiles).forEach(([pubkey, profile]) => {
+      if (!map.has(pubkey)) map.set(pubkey, profile);
+    });
     return map;
-  }, [analysis]);
+  }, [analysis, lazyProfiles]);
+
+  // Counterparties who only ever wrote to the target (never got a reply) —
+  // the "Hide one-way DMs" filter removes them from inbox, leaderboard and
+  // circle. Stats and the heatmap still count them.
+  const oneWayPubkeys = useMemo(
+    () =>
+      new Set(
+        analysis?.contacts
+          .filter((c) => c.sentCount === 0)
+          .map((c) => c.pubkey) ?? [],
+      ),
+    [analysis],
+  );
+
+  const visibleContacts = useMemo(
+    () =>
+      hideOneWay
+        ? (analysis?.contacts ?? []).filter(
+            (c) => !oneWayPubkeys.has(c.pubkey),
+          )
+        : analysis?.contacts ?? [],
+    [analysis, hideOneWay, oneWayPubkeys],
+  );
 
   // Check for npub in URL params on mount
   useEffect(() => {
@@ -167,6 +267,10 @@ export default function Snoopable() {
       setError(null);
       setAnalysis(null);
       setShowDropdown(false);
+      setLazyProfiles({});
+      requestedProfilesRef.current.clear();
+      setDeepFetching([]);
+      deepFetchedRef.current.clear();
 
       const isMobile =
         typeof window !== "undefined" &&
@@ -238,7 +342,7 @@ export default function Snoopable() {
     let content = `🔍 Sn👀pable Report for nostr:${npub}\n\n`;
     content += `📊 DM Activity:\n`;
     content += `• ${analysis.totalSent} sent / ${analysis.totalReceived} received\n`;
-    content += `• ${analysis.contacts.length} unique contacts\n`;
+    content += `• ${analysis.contacts.length} unique contact${analysis.contacts.length === 1 ? "" : "s"}\n`;
 
     if (analysis.oldestDM) {
       const oldestDate = new Date(analysis.oldestDM * 1000);
@@ -249,7 +353,7 @@ export default function Snoopable() {
     const topContacts = analysis.contacts.slice(0, 3);
     topContacts.forEach((contact, i) => {
       const medal = i === 0 ? "🥇" : i === 1 ? "🥈" : "🥉";
-      content += `${medal} ${contact.title} (${contact.totalCount} exchanges)\n`;
+      content += `${medal} ${contact.title} (${contact.totalCount} exchange${contact.totalCount === 1 ? "" : "s"})\n`;
     });
 
     content += `\nYour DMs aren't as private as you think!\nhttps://mutable.top/snoopable`;
@@ -267,57 +371,70 @@ export default function Snoopable() {
     }
   };
 
+  // The exact note that gets published. The review step renders this same
+  // text, so what people confirm is what gets signed.
+  const buildShareNote = (): { content: string; tags: string[][] } | null => {
+    if (!analysis || !session) return null;
+    const npub = hexToNpub(analysis.targetPubkey);
+    const isOwnAnalysis = analysis.targetPubkey === session.pubkey;
+
+    // Build the note content - use nostr: link for the target
+    let content = isOwnAnalysis
+      ? `🔍 Sn👀pable Report for myself\n\n`
+      : `🔍 Sn👀pable Report for nostr:${npub}\n\n`;
+
+    content += `📊 DM Activity:\n`;
+    content += `• ${analysis.totalSent} sent / ${analysis.totalReceived} received\n`;
+    content += `• ${analysis.contacts.length} unique contact${analysis.contacts.length === 1 ? "" : "s"}\n`;
+
+    if (analysis.oldestDM) {
+      const oldestDate = new Date(analysis.oldestDM * 1000);
+      content += `• Active since ${oldestDate.toLocaleDateString("en-US", { month: "long", year: "numeric" })}\n`;
+    }
+
+    content += `\n🏆 Top Contacts:\n`;
+    const topContacts = analysis.contacts.slice(0, 3);
+    topContacts.forEach((contact, i) => {
+      const medal = i === 0 ? "🥇" : i === 1 ? "🥈" : "🥉";
+      if (includeNames && contact.profile) {
+        const name = getDisplayName(
+          contact.profile,
+          hexToNpub(contact.pubkey).slice(0, 12),
+        );
+        content += `${medal} ${name} - ${contact.title} (${contact.totalCount} exchange${contact.totalCount === 1 ? "" : "s"})\n`;
+      } else {
+        content += `${medal} ${contact.title} (${contact.totalCount} exchange${contact.totalCount === 1 ? "" : "s"})\n`;
+      }
+    });
+
+    content += `\nYour DMs aren't as private as you think!\nhttps://mutable.top/snoopable`;
+
+    const tags: string[][] = [
+      ["t", "Snoopable"],
+      ["t", "Mutable"],
+      ["client", "Mutable"], // Client tag to show "Posted from Mutable"
+    ];
+    // Tag the subject when reporting on someone else, matching how the
+    // note already mentions them via nostr:npub.
+    if (!isOwnAnalysis) {
+      tags.unshift(["p", analysis.targetPubkey]);
+    }
+
+    return { content, tags };
+  };
+
   const handleShareAsNote = async () => {
     if (!analysis || !session) return;
+    const note = buildShareNote();
+    if (!note) return;
 
     setIsPublishing(true);
     try {
-      const npub = hexToNpub(analysis.targetPubkey);
-      const isOwnAnalysis = analysis.targetPubkey === session.pubkey;
-
-      // Build the note content - use nostr: link for the target
-      let content = isOwnAnalysis
-        ? `🔍 Sn👀pable Report for myself\n\n`
-        : `🔍 Sn👀pable Report for nostr:${npub}\n\n`;
-
-      content += `📊 DM Activity:\n`;
-      content += `• ${analysis.totalSent} sent / ${analysis.totalReceived} received\n`;
-      content += `• ${analysis.contacts.length} unique contacts\n`;
-
-      if (analysis.oldestDM) {
-        const oldestDate = new Date(analysis.oldestDM * 1000);
-        content += `• Active since ${oldestDate.toLocaleDateString("en-US", { month: "long", year: "numeric" })}\n`;
-      }
-
-      content += `\n🏆 Top Contacts:\n`;
-      const topContacts = analysis.contacts.slice(0, 3);
-      topContacts.forEach((contact, i) => {
-        const medal = i === 0 ? "🥇" : i === 1 ? "🥈" : "🥉";
-        if (includeNames && contact.profile) {
-          const name = getDisplayName(
-            contact.profile,
-            hexToNpub(contact.pubkey).slice(0, 12),
-          );
-          content += `${medal} ${name} - ${contact.title} (${contact.totalCount} exchanges)\n`;
-        } else {
-          content += `${medal} ${contact.title} (${contact.totalCount} exchanges)\n`;
-        }
-      });
-
-      content += `\nYour DMs aren't as private as you think!\nhttps://mutable.top/snoopable`;
-
-      const tags: string[][] = [
-        ["t", "Snoopable"],
-        ["t", "Mutable"],
-        ["client", "Mutable"], // Client tag to show "Posted from Mutable"
-      ];
-      // Tag the subject when reporting on someone else, matching how the
-      // note already mentions them via nostr:npub.
-      if (!isOwnAnalysis) {
-        tags.unshift(["p", analysis.targetPubkey]);
-      }
-
-      const result = await publishTextNote(content, tags, session.relays);
+      const result = await publishTextNote(
+        note.content,
+        note.tags,
+        session.relays,
+      );
 
       if (result.success) {
         setShowShareModal(false);
@@ -393,7 +510,7 @@ export default function Snoopable() {
               onChange={(e) => setSearchInput(e.target.value)}
               onKeyDown={(e) => e.key === "Enter" && handleAnalyze()}
               onFocus={() => searchResults.length > 0 && setShowDropdown(true)}
-              placeholder="npub1... or username"
+              placeholder="npub1... or name"
               className="absolute inset-0 w-full px-4 py-3 pl-10 pr-10 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-white placeholder-gray-400 dark:placeholder-gray-500 focus:ring-2 focus:ring-purple-500 focus:border-transparent"
               disabled={analyzing}
             />
@@ -537,13 +654,13 @@ export default function Snoopable() {
         <div className="panel relative rounded-xl border border-line shadow-panel p-6">
           {/* Results Header */}
           <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 mb-6">
-            <div className="flex items-center gap-4">
+            <div className="flex items-center gap-4 min-w-0">
               {analysis.targetProfile?.picture ? (
                 // eslint-disable-next-line @next/next/no-img-element
                 <img
                   src={analysis.targetProfile.picture}
                   alt=""
-                  className="w-16 h-16 rounded-full object-cover"
+                  className="w-16 h-16 rounded-full object-cover flex-shrink-0"
                   onError={(e) => {
                     (e.target as HTMLImageElement).src =
                       `https://api.dicebear.com/7.x/bottts/svg?seed=${analysis.targetPubkey}`;
@@ -554,15 +671,15 @@ export default function Snoopable() {
                   <User className="text-white" size={32} />
                 </div>
               )}
-              <div>
-                <h3 className="font-display font-bold text-2xl tracking-tight text-hi">
+              <div className="min-w-0">
+                <h3 className="font-display font-bold text-2xl tracking-tight text-hi truncate">
                   {getDisplayName(
                     analysis.targetProfile,
                     truncateNpub(analysis.targetPubkey),
                   )}
                 </h3>
                 {analysis.targetProfile?.nip05 && (
-                  <div className="text-sm text-green-600 dark:text-green-400">
+                  <div className="text-sm text-green-600 dark:text-green-400 truncate">
                     ✓ {analysis.targetProfile.nip05}
                   </div>
                 )}
@@ -607,7 +724,10 @@ export default function Snoopable() {
               )}
               {session && (
                 <button
-                  onClick={() => setShowShareModal(true)}
+                  onClick={() => {
+                    setReviewingShare(false);
+                    setShowShareModal(true);
+                  }}
                   className="flex items-center gap-2 px-3 py-2 text-sm bg-purple-100 dark:bg-purple-900/30 text-purple-700 dark:text-purple-300 hover:bg-purple-200 dark:hover:bg-purple-900/50 rounded-lg transition-colors"
                 >
                   <Share2 size={16} />
@@ -644,7 +764,10 @@ export default function Snoopable() {
               </div>
             </div>
             <div className="bg-gray-50 dark:bg-gray-700/50 rounded-lg p-4 text-center">
-              <div className="font-display font-bold text-3xl tracking-tight text-hi">
+              <div className="text-sm text-gray-600 dark:text-gray-400">
+                Since
+              </div>
+              <div className="font-display font-bold text-3xl tracking-tight text-hi mt-0.5">
                 {analysis.oldestDM
                   ? new Date(analysis.oldestDM * 1000).toLocaleDateString(
                       "en-US",
@@ -652,50 +775,72 @@ export default function Snoopable() {
                     )
                   : "N/A"}
               </div>
-              <div className="text-sm text-gray-600 dark:text-gray-400">
-                Since
-              </div>
             </div>
           </div>
 
-          {/* View Tabs */}
-          <div className="flex border-b border-gray-200 dark:border-gray-700 mb-6">
-            <button
-              onClick={() => setActiveTab("circle")}
-              className={`px-4 py-2 text-sm font-medium border-b-2 transition-colors ${
-                activeTab === "circle"
-                  ? "border-purple-600 text-purple-600 dark:border-purple-500 dark:text-purple-500"
-                  : "border-transparent text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-300"
-              }`}
+          {/* View Tabs — segmented control so the sections read at a glance */}
+          <div
+            role="tablist"
+            className="grid grid-cols-2 sm:flex gap-1 bg-gray-100 dark:bg-gray-700/50 rounded-lg p-1 mb-2"
+          >
+            {(
+              [
+                ["inbox", "Doxxed Inbox"],
+                ["circle", "DM Circle"],
+                ["leaderboard", "Leaderboard"],
+                ["heatmap", "Heatmap"],
+              ] as const
+            ).map(([tab, label]) => (
+              <button
+                key={tab}
+                role="tab"
+                aria-selected={activeTab === tab}
+                onClick={() => setActiveTab(tab)}
+                className={`whitespace-nowrap px-2 py-2 sm:px-5 text-sm font-semibold rounded-md transition-colors ${
+                  activeTab === tab
+                    ? "bg-white dark:bg-gray-800 text-purple-600 dark:text-purple-300 shadow-sm"
+                    : "text-gray-500 hover:text-gray-800 dark:text-gray-400 dark:hover:text-gray-200"
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          <div className="flex justify-end mb-5 -mt-2">
+            <label
+              className="flex items-center gap-1.5 text-xs text-gray-500 dark:text-gray-400 cursor-pointer select-none"
+              title="Contacts who wrote but never got a reply from you — often spam bots. Stats and the heatmap still count them."
             >
-              DM Circle
-            </button>
-            <button
-              onClick={() => setActiveTab("leaderboard")}
-              className={`px-4 py-2 text-sm font-medium border-b-2 transition-colors ${
-                activeTab === "leaderboard"
-                  ? "border-purple-600 text-purple-600 dark:border-purple-500 dark:text-purple-500"
-                  : "border-transparent text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-300"
-              }`}
-            >
-              Leaderboard
-            </button>
-            <button
-              onClick={() => setActiveTab("heatmap")}
-              className={`px-4 py-2 text-sm font-medium border-b-2 transition-colors ${
-                activeTab === "heatmap"
-                  ? "border-purple-600 text-purple-600 dark:border-purple-500 dark:text-purple-500"
-                  : "border-transparent text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-300"
-              }`}
-            >
-              Heatmap
-            </button>
+              <input
+                type="checkbox"
+                checked={hideOneWay}
+                onChange={(e) => setHideOneWay(e.target.checked)}
+                className="rounded border-gray-300 text-purple-600 focus:ring-purple-500"
+              />
+              Hide one-way DMs
+            </label>
           </div>
 
           {/* Tab Content */}
+          {activeTab === "inbox" && (
+            <DMInbox
+              data={analysis.heatmapData}
+              profilesByPubkey={contactProfilesByPubkey}
+              onSelectPubkey={(pubkey) =>
+                setSelectedProfile(
+                  contactProfilesByPubkey.get(pubkey) || { pubkey },
+                )
+              }
+              onRequestProfiles={handleRequestProfiles}
+              deepFetching={deepFetching}
+              onDeepFetchThread={handleDeepFetchThread}
+              excludeCounterparties={hideOneWay ? oneWayPubkeys : undefined}
+            />
+          )}
+
           {activeTab === "leaderboard" && (
             <DMLeaderboard
-              contacts={analysis.contacts.filter((c) => c && c.pubkey)}
+              contacts={visibleContacts}
               onSelectContact={(contact) =>
                 setSelectedProfile(
                   contact.profile || { pubkey: contact.pubkey },
@@ -713,6 +858,7 @@ export default function Snoopable() {
                   contactProfilesByPubkey.get(pubkey) || { pubkey },
                 )
               }
+              onRequestProfiles={handleRequestProfiles}
             />
           )}
 
@@ -720,7 +866,7 @@ export default function Snoopable() {
             <DMCircle
               targetProfile={analysis.targetProfile}
               targetPubkey={analysis.targetPubkey}
-              contacts={analysis.contacts}
+              contacts={visibleContacts}
             />
           )}
         </div>
@@ -736,7 +882,7 @@ export default function Snoopable() {
                 Share as Nostr Note
               </h3>
 
-              <div className="mb-4">
+              <div className={reviewingShare ? "hidden" : "mb-4"}>
                 <label className="flex items-center gap-2 cursor-pointer">
                   <input
                     type="checkbox"
@@ -750,53 +896,52 @@ export default function Snoopable() {
                 </label>
               </div>
 
-              <div className="bg-gray-50 dark:bg-gray-700 rounded-lg p-4 mb-4 text-sm font-mono whitespace-pre-wrap text-gray-800 dark:text-gray-200">
-                {`🔍 Sn👀pable Report for ${analysis.targetPubkey === session?.pubkey ? "myself" : `@${getDisplayName(analysis.targetProfile, truncateNpub(analysis.targetPubkey))}`}
-
-📊 DM Activity:
-• ${analysis.totalSent} sent / ${analysis.totalReceived} received
-• ${analysis.contacts.length} unique contacts
-
-🏆 Top Contacts:
-${analysis.contacts
-  .slice(0, 3)
-  .map((c, i) => {
-    const medal = i === 0 ? "🥇" : i === 1 ? "🥈" : "🥉";
-    const name =
-      includeNames && c.profile ? getDisplayName(c.profile) : c.title;
-    return `${medal} ${name} (${c.totalCount} exchanges)`;
-  })
-  .join("\n")}
-
-Your DMs aren't as private as you think!
-https://mutable.top/snoopable`}
-              </div>
-
-              <div className="flex gap-3">
-                <button
-                  onClick={() => setShowShareModal(false)}
-                  className="flex-1 px-4 py-2 border border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-300 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors"
-                >
-                  Cancel
-                </button>
-                <button
-                  onClick={handleShareAsNote}
-                  disabled={isPublishing}
-                  className="flex-1 px-4 py-2 bg-purple-600 text-white rounded-lg hover:bg-purple-700 transition-colors disabled:opacity-50 flex items-center justify-center gap-2"
-                >
-                  {isPublishing ? (
-                    <>
-                      <RefreshCw className="animate-spin" size={16} />
-                      Publishing...
-                    </>
-                  ) : (
-                    <>
-                      <MessageCircle size={16} />
-                      Publish Note
-                    </>
-                  )}
-                </button>
-              </div>
+              {reviewingShare ? (
+                (() => {
+                  const note = buildShareNote();
+                  if (!note) return null;
+                  return (
+                    <NoteReview
+                      content={note.content}
+                      tags={note.tags}
+                      mentionNames={{
+                        [analysis.targetPubkey]: getDisplayName(
+                          analysis.targetProfile,
+                          truncateNpub(analysis.targetPubkey),
+                        ),
+                      }}
+                      posting={isPublishing}
+                      postingLabel="Publishing…"
+                      confirmLabel="Publish note"
+                      accent="purple"
+                      onBack={() => setReviewingShare(false)}
+                      onConfirm={handleShareAsNote}
+                    />
+                  );
+                })()
+              ) : (
+                <>
+                  <p className="text-sm text-gray-600 dark:text-gray-400 mb-4">
+                    Choose what the note includes, then preview exactly what
+                    will be posted.
+                  </p>
+                  <div className="flex gap-3">
+                    <button
+                      onClick={() => setShowShareModal(false)}
+                      className="flex-1 px-4 py-2 border border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-300 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      onClick={() => setReviewingShare(true)}
+                      className="flex-1 px-4 py-2 bg-purple-600 text-white rounded-lg hover:bg-purple-700 transition-colors flex items-center justify-center gap-2"
+                    >
+                      <Eye size={16} />
+                      Preview post
+                    </button>
+                  </div>
+                </>
+              )}
             </div>
           </div>,
           document.body,

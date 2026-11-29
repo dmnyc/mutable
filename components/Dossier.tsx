@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
+import { createPortal } from "react-dom";
 import {
   Eye,
   EyeOff,
@@ -23,17 +24,20 @@ import {
   ArrowUpRight,
   ExternalLink,
   CheckCircle2,
+  CalendarClock,
+  Repeat2,
 } from "lucide-react";
 import {
   fetchProfile,
   fetchNoteCount,
-  getExpandedRelayList,
+  getMuteScanRelayList,
   searchMutealsNetworkWide,
   searchProfiles,
   searchReportsNetworkWide,
   hexToNpub,
-  npubToHex,
+  fetchEventById,
   publishTextNote,
+  rebroadcastEvent,
   DEFAULT_RELAYS,
 } from "@/lib/nostr";
 import {
@@ -44,17 +48,31 @@ import {
 import {
   countDeletionsBy,
   fetchDmActivity,
+  fetchAccountAge,
   verifyNip05,
   Nip05Status,
   DmActivity,
+  AccountAge,
 } from "@/lib/dossier";
+import { accountAgeSpan, formatAccountAge } from "@/lib/accountAge";
+import {
+  BRAINSTORM_SEARCH_RELAY,
+  brainstormEventById,
+} from "@/lib/brainstorm";
 import { getExposure, ExposureReport } from "@/lib/keyExposureService";
 import { useAuth } from "@/hooks/useAuth";
 import { getDisplayName } from "@/lib/utils/format";
 import { copyToClipboard } from "@/lib/utils/clipboard";
 import { getPostedNoteLink, getPostedNevent } from "@/lib/utils/links";
+import { buildFirstNoteShare } from "@/lib/firstNoteShare";
+import {
+  isDirectLookup,
+  noUserFoundMessage,
+  resolveLookupInput,
+} from "@/lib/lookupInput";
 import AppShell from "@/components/system/AppShell";
 import PageHeader from "@/components/system/PageHeader";
+import NoteReview from "@/components/system/NoteReview";
 import type { Profile } from "@/types";
 
 type Status = "idle" | "running" | "done" | "error";
@@ -73,8 +91,19 @@ export default function Dossier() {
   const [showAllReports, setShowAllReports] = useState(false);
   const [expandedReport, setExpandedReport] = useState<number | null>(null);
   const [npubCopied, setNpubCopied] = useState(false);
+  const [noteIdCopied, setNoteIdCopied] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
   const [shareText, setShareText] = useState("");
+  // "edit" is the textarea; "review" is the styled preview shown before
+  // anything is signed or published.
+  const [shareStep, setShareStep] = useState<"edit" | "review">("edit");
+  // Repost of the subject's own first note, signed-in only.
+  const [firstNoteOpen, setFirstNoteOpen] = useState(false);
+  const [firstNotePublishing, setFirstNotePublishing] = useState(false);
+  const [firstNoteError, setFirstNoteError] = useState<string | null>(null);
+  const [firstNotePostedLink, setFirstNotePostedLink] = useState<
+    string | null
+  >(null);
   const [publishing, setPublishing] = useState(false);
   const [shareResult, setShareResult] = useState<string | null>(null);
   const [postedLink, setPostedLink] = useState<string | null>(null);
@@ -110,6 +139,8 @@ export default function Dossier() {
   const [btc, setBtc] = useState<ExposureReport | null>(null);
   const [dmStatus, setDmStatus] = useState<Status>("idle");
   const [dms, setDms] = useState<DmActivity | null>(null);
+  const [ageStatus, setAgeStatus] = useState<Status>("idle");
+  const [age, setAge] = useState<AccountAge | null>(null);
   const [footprintStatus, setFootprintStatus] = useState<Status>("idle");
   const [footprint, setFootprint] = useState<{
     nip05: Nip05Status;
@@ -132,13 +163,19 @@ export default function Dossier() {
 
     let pubkey: string;
     try {
-      if (query.startsWith("npub") || query.startsWith("nprofile")) {
-        pubkey = npubToHex(query);
-      } else if (query.match(/^[0-9a-f]{64}$/i)) {
-        pubkey = query;
+      const resolution = await resolveLookupInput(query, (id, relays) =>
+        fetchEventById(id, relays.length ? relays : DEFAULT_RELAYS),
+      );
+      if (resolution.ok === false) {
+        setError(resolution.message);
+        resetSections("idle");
+        return;
+      }
+      if (resolution.ok === true) {
+        pubkey = resolution.pubkey;
       } else {
         const profiles = await Promise.race([
-          searchProfiles(query, DEFAULT_RELAYS, 10),
+          searchProfiles(resolution.query, DEFAULT_RELAYS, 10),
           new Promise<never>((_, reject) =>
             setTimeout(() => reject(new Error("search timeout")), 20000),
           ),
@@ -151,16 +188,14 @@ export default function Dossier() {
           return;
         }
         if (profiles.length === 0) {
-          setError(
-            `No user found for "${query}". Try a name, NIP-05, or npub.`,
-          );
+          setError(noUserFoundMessage(resolution.query));
           resetSections("idle");
           return;
         }
         pubkey = profiles[0].pubkey;
       }
     } catch {
-      setError("Invalid npub format. Please check and try again.");
+      setError("Couldn’t look that up. Check it and try again.");
       resetSections("idle");
       return;
     }
@@ -173,9 +208,10 @@ export default function Dossier() {
       .then((profile) => setSubject(profile ?? { pubkey }))
       .catch(() => setSubject({ pubkey }));
 
-    // Same relay basis as Mute-o-Scope and Reportable: the viewer's own
-    // relays when logged in, so the counts agree across screens.
-    const relays = getExpandedRelayList(session?.relays ?? DEFAULT_RELAYS);
+    // Same relay basis as Mute-o-Scope and Muteuals: the wide mute scan set
+    // (defaults + archival tail + the viewer's relays), so the counts agree
+    // across screens.
+    const relays = getMuteScanRelayList(session?.relays ?? DEFAULT_RELAYS);
 
     // The four sections run in parallel and land independently.
     searchMutealsNetworkWide(pubkey, relays, (count) =>
@@ -233,6 +269,13 @@ export default function Dossier() {
       })
       .catch(() => setBtcStatus("error"));
 
+    fetchAccountAge(pubkey, relays)
+      .then((result) => {
+        setAge(result);
+        setAgeStatus("done");
+      })
+      .catch(() => setAgeStatus("error"));
+
     fetchDmActivity(pubkey, relays)
       .then((result) => {
         setDms(result);
@@ -274,19 +317,18 @@ export default function Dossier() {
     setBtc(null);
     setDmStatus(status);
     setDms(null);
+    setAgeStatus(status);
+    setAge(null);
     setCopied(false);
     setShowAllReports(false);
     setExpandedReport(null);
   };
 
-  // Live name suggestions while typing; npubs, hex and NIP-05 skip this.
+  // Live name suggestions while typing; identifiers (npub, nevent, hex, even a
+  // pasted private key) skip this so they are never sent as a search term.
   useEffect(() => {
     const q = input.trim();
-    if (
-      q.length < 3 ||
-      /^(npub|nprofile)/i.test(q) ||
-      /^[0-9a-f]{64}$/i.test(q)
-    ) {
+    if (q.length < 3 || isDirectLookup(q)) {
       setSuggestions([]);
       setShowSuggestions(false);
       return;
@@ -336,6 +378,7 @@ export default function Dossier() {
     deletionStatus === "running" ||
     btcStatus === "running" ||
     dmStatus === "running" ||
+    ageStatus === "running" ||
     footprintStatus === "running";
 
   const npubAction = (path: string, label: string) =>
@@ -364,6 +407,13 @@ export default function Dossier() {
       );
     }
     const identity: string[] = [];
+    if (age?.firstSeen) {
+      identity.push(
+        `🗓️ On Nostr since ${formatMonthYear(age.firstSeen.created_at)} (${formatAccountAge(
+          accountAgeSpan(age.firstSeen.created_at, Math.floor(Date.now() / 1000)),
+        )})`,
+      );
+    }
     if (btc) {
       const used = btc.addresses.some((a) => a.txCount > 0);
       identity.push(
@@ -395,6 +445,7 @@ export default function Dossier() {
   const openShare = () => {
     if (!subjectNpub) return;
     setShareText(buildReport());
+    setShareStep("edit");
     setShareResult(null);
     setPostedLink(null);
     setPostedNoteId(null);
@@ -402,18 +453,25 @@ export default function Dossier() {
     setShareOpen(true);
   };
 
+  const shareTags = (): string[][] => {
+    const tags: string[][] = [
+      ["t", "Dossier"],
+      ["t", "Mutable"],
+      ["client", "Mutable"],
+    ];
+    if (hexPubkey && hexPubkey !== session?.pubkey) {
+      tags.unshift(["p", hexPubkey]);
+    }
+    return tags;
+  };
+
   const handlePublish = async () => {
     if (!session || !hexPubkey) return;
     setPublishing(true);
     setShareResult(null);
     try {
-      const tags: string[][] = [
-        ["t", "Dossier"],
-        ["t", "Mutable"],
-        ["client", "Mutable"],
-      ];
+      const tags = shareTags();
       const tagged = hexPubkey !== session.pubkey;
-      if (tagged) tags.unshift(["p", hexPubkey]);
       const result = await publishTextNote(shareText, tags, session.relays);
       if (result.success && result.event) {
         setPostedTagged(tagged);
@@ -448,6 +506,77 @@ export default function Dossier() {
     }
   };
 
+  // The signed-in user's own first note can be quote-posted. Anyone else's
+  // dossier has no such action: "my first note" is only true of your own.
+  const canRepostFirstNote = Boolean(
+    session && hexPubkey && age?.firstNote && session.pubkey === hexPubkey,
+  );
+
+  const firstNoteShare =
+    canRepostFirstNote && age?.firstNote
+      ? buildFirstNoteShare(age.firstNote, {
+          relays: [
+            ...(session?.relays ?? []).slice(0, 2),
+            BRAINSTORM_SEARCH_RELAY,
+          ],
+        })
+      : null;
+
+  const openFirstNoteShare = () => {
+    setFirstNoteError(null);
+    setFirstNotePostedLink(null);
+    setFirstNoteOpen(true);
+  };
+
+  const handleFirstNotePublish = async () => {
+    if (!session || !firstNoteShare) return;
+    setFirstNotePublishing(true);
+    setFirstNoteError(null);
+    try {
+      // The first note often survives only in the Brainstorm archive, which
+      // refuses plain id lookups, so most clients can't load the quote.
+      // Rebroadcast the original signed note to the user's relays first and
+      // point the nevent and q tag at the relays that took it.
+      let share = firstNoteShare;
+      const original = age?.firstNote
+        ? await brainstormEventById(age.firstNote.id, age.firstNote.pubkey)
+        : null;
+      if (original && age?.firstNote) {
+        const holders = await rebroadcastEvent(original, session.relays);
+        if (holders.length > 0) {
+          share = buildFirstNoteShare(age.firstNote, {
+            relays: [
+              ...session.relays.filter((r) => holders.includes(r)),
+              BRAINSTORM_SEARCH_RELAY,
+            ],
+          });
+        }
+      }
+      const result = await publishTextNote(
+        share.content,
+        share.tags,
+        session.relays,
+      );
+      if (result.success && result.event) {
+        const hints = {
+          relays: result.report?.accepted.length
+            ? result.report.accepted
+            : session.relays,
+          author: result.event.pubkey,
+        };
+        setFirstNotePostedLink(getPostedNoteLink(result.event.id, hints));
+      } else {
+        setFirstNoteError(
+          `Couldn’t publish: ${result.error ?? "unknown error"}`,
+        );
+      }
+    } catch {
+      setFirstNoteError("Couldn’t publish the note. Try again.");
+    } finally {
+      setFirstNotePublishing(false);
+    }
+  };
+
   const handleCopy = async () => {
     const ok = await copyToClipboard(buildReport());
     if (ok) {
@@ -462,7 +591,7 @@ export default function Dossier() {
         icon={<FileSearch size={25} />}
         iconBg="from-red-500 to-red-700"
         title="The Dossier"
-        subtitle="Mute Score, reports, deletions, on-chain Bitcoin, DMs and public footprint — one report, no login."
+        subtitle="Account age, Mute Score, reports, deletions, on-chain Bitcoin, DMs and public footprint — one report, no login."
       />
 
       {/* Search */}
@@ -504,10 +633,11 @@ export default function Dossier() {
                   spellCheck={false}
                 />
                 {suggesting && (
-                  <Loader2
-                    size={14}
-                    className="absolute right-3 top-1/2 -translate-y-1/2 animate-spin text-mid"
-                  />
+                  // The wrapper centers, the icon spins: in Tailwind 3 both
+                  // are transforms, and the spin would cancel the centering.
+                  <span className="absolute right-3 top-1/2 -translate-y-1/2 flex pointer-events-none">
+                    <Loader2 size={14} className="animate-spin text-mid" />
+                  </span>
                 )}
                 {showSuggestions && suggestions.length > 0 && (
                   <div className="absolute z-30 left-0 right-0 mt-1 bg-inset rounded-[10px] border border-line-strong shadow-panel max-h-72 overflow-y-auto">
@@ -580,7 +710,10 @@ export default function Dossier() {
               </button>
             )}
             {error && (
-              <p className="mt-2.5 text-xs text-red-600 dark:text-red-400">
+              <p
+                role="alert"
+                className="mt-2.5 text-xs text-red-600 dark:text-red-400 [overflow-wrap:anywhere] [text-wrap:pretty]"
+              >
                 {error}
               </p>
             )}
@@ -678,7 +811,135 @@ export default function Dossier() {
 
       {/* Findings */}
       {subject && (
-        <div className="mt-5 grid gap-4 md:grid-cols-2">
+        <div className="mt-5 grid grid-cols-1 gap-4 md:grid-cols-2">
+          {/* grid-cols-1 is minmax(0, 1fr): without it the mobile column
+              sizes to its widest unwrappable content and pushes every card
+              off-screen. */}
+          <Section
+            icon={<CalendarClock size={16} />}
+            tone="cyan"
+            title="Account age"
+            status={ageStatus}
+            className="md:col-span-2"
+          >
+            {age ? (
+              age.firstSeen ? (
+                <>
+                  <p className="text-3xl font-display font-bold text-hi leading-none">
+                    {formatAccountAge(
+                      accountAgeSpan(
+                        age.firstSeen.created_at,
+                        Math.floor(Date.now() / 1000),
+                      ),
+                    )}
+                  </p>
+                  <p className="text-sm text-mut mt-1">
+                    first seen{" "}
+                    {new Date(age.firstSeen.created_at * 1000).toLocaleDateString(
+                      "en-US",
+                      { month: "long", day: "numeric", year: "numeric" },
+                    )}
+                    {age.firstSeen.kind !== 1 &&
+                      ` (a kind:${age.firstSeen.kind} event)`}
+                  </p>
+                  {age.firstNote &&
+                    (() => {
+                      const firstNote = age.firstNote;
+                      const noteHref = getPostedNoteLink(firstNote.id, {
+                        relays: [BRAINSTORM_SEARCH_RELAY],
+                        author: firstNote.pubkey,
+                        kind: 1,
+                      });
+                      return (
+                        <div className="mt-4 bg-inset border border-line rounded-lg px-3.5 py-3">
+                          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 text-xs text-mut">
+                            <span>
+                              First note ·{" "}
+                              {new Date(
+                                firstNote.created_at * 1000,
+                              ).toLocaleDateString("en-US", {
+                                month: "short",
+                                day: "numeric",
+                                year: "numeric",
+                              })}
+                            </span>
+                            <span className="flex-none flex items-center gap-3">
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  if (
+                                    await copyToClipboard(
+                                      getPostedNevent(firstNote.id, {
+                                        relays: [BRAINSTORM_SEARCH_RELAY],
+                                        author: firstNote.pubkey,
+                                        kind: 1,
+                                      }),
+                                    )
+                                  ) {
+                                    setNoteIdCopied(true);
+                                    setTimeout(
+                                      () => setNoteIdCopied(false),
+                                      2000,
+                                    );
+                                  }
+                                }}
+                                title="Copy the note’s nevent (with author and relay hints) to open it in any client"
+                                className="inline-flex items-center gap-1 font-semibold text-mid hover:text-hi transition-colors whitespace-nowrap"
+                              >
+                                {noteIdCopied ? (
+                                  <Check size={12} />
+                                ) : (
+                                  <Copy size={12} />
+                                )}
+                                {noteIdCopied ? "Copied" : "Copy note ID"}
+                              </button>
+                              <a
+                                href={noteHref}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                title="Open the first note on Jumble"
+                                className="inline-flex items-center gap-1 font-semibold text-mid hover:text-hi transition-colors whitespace-nowrap"
+                              >
+                                View note
+                                <ExternalLink size={12} />
+                              </a>
+                            </span>
+                          </div>
+                          <a
+                            href={noteHref}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="mt-1.5 block text-base leading-snug text-hi line-clamp-3 break-words hover:underline decoration-line-strong underline-offset-2"
+                          >
+                            {firstNote.content || "(empty note)"}
+                          </a>
+                          {canRepostFirstNote && (
+                            <button
+                              type="button"
+                              onClick={openFirstNoteShare}
+                              className="mt-3 inline-flex items-center gap-1.5 px-3 py-1.5 bg-inset border border-line-2 text-mid hover:text-hi hover:border-line-strong rounded-[10px] text-xs font-semibold transition-colors"
+                            >
+                              <Repeat2 size={13} />
+                              Repost as #MyFirstNote
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })()}
+                  <p className="text-xs text-mut mt-3">
+                    The oldest event still on the relays we checked. Relays
+                    prune old events and timestamps are self-reported, so
+                    the key may be older.
+                  </p>
+                </>
+              ) : (
+                <p className="text-sm text-mut">
+                  No events from this key found on the relays we checked.
+                </p>
+              )
+            ) : null}
+          </Section>
+
           <Section
             icon={<EyeOff size={16} />}
             tone="purple"
@@ -960,129 +1221,230 @@ export default function Dossier() {
           The subject is never told unless you share it.
         </p>
       )}
-      {shareOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm"
-          onClick={() => !publishing && setShareOpen(false)}
-        >
+      {shareOpen &&
+        createPortal(
           <div
-            className="panel relative rounded-xl border border-line shadow-panel w-full max-w-lg p-5"
-            onClick={(e) => e.stopPropagation()}
+            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm"
+            onClick={() => !publishing && setShareOpen(false)}
           >
-            {postedLink ? (
-              <div className="text-center py-4">
-                <div className="mx-auto w-16 h-16 rounded-full bg-green-500/15 flex items-center justify-center">
-                  <CheckCircle2
-                    size={36}
-                    className="text-green-600 dark:text-green-400"
-                  />
-                </div>
-                <h3 className="font-display font-bold text-xl tracking-tight text-hi mt-4">
-                  Note published
-                </h3>
-                <p className="text-sm text-mid mt-1.5">
-                  Your Dossier is live on Nostr
-                  {postedTagged ? ", and the subject was tagged" : ""}.
-                </p>
-                {postedRelays && (
-                  <p className="text-xs text-mut mt-1">
-                    Accepted by {postedRelays.accepted} of {postedRelays.total}{" "}
-                    {postedRelays.total === 1 ? "relay" : "relays"}. It can take
-                    a moment to show up in clients.
-                  </p>
-                )}
-                <div className="mt-6 grid gap-2.5">
-                  <a
-                    href={postedLink}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="px-4 py-2.5 bg-gradient-to-b from-primary to-primary-deep text-white rounded-[10px] text-sm font-semibold flex items-center justify-center gap-2"
-                  >
-                    <ExternalLink size={15} />
-                    View note on Jumble
-                  </a>
-                  <button
-                    onClick={async () => {
-                      if (
-                        postedNoteId &&
-                        (await copyToClipboard(postedNoteId))
-                      ) {
-                        setLinkCopied(true);
-                        setTimeout(() => setLinkCopied(false), 2000);
-                      }
-                    }}
-                    className="px-4 py-2.5 bg-inset border border-line-2 text-mid hover:text-hi rounded-[10px] text-sm font-semibold flex items-center justify-center gap-2"
-                  >
-                    {linkCopied ? <Check size={15} /> : <Copy size={15} />}
-                    {linkCopied ? "nevent copied" : "Copy nevent"}
-                  </button>
-                  <button
-                    onClick={() => setShareOpen(false)}
-                    className="px-4 py-2 text-sm font-semibold text-mut hover:text-hi transition-colors"
-                  >
-                    Done
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <>
-                <div className="flex items-center mb-3">
-                  <h3 className="font-display font-semibold text-base tracking-tight text-hi">
-                    Share as note
+            <div
+              className="panel relative rounded-xl border border-line shadow-panel w-full max-w-lg p-5"
+              onClick={(e) => e.stopPropagation()}
+            >
+              {postedLink ? (
+                <div className="text-center py-4">
+                  <div className="mx-auto w-16 h-16 rounded-full bg-green-500/15 flex items-center justify-center">
+                    <CheckCircle2
+                      size={36}
+                      className="text-green-600 dark:text-green-400"
+                    />
+                  </div>
+                  <h3 className="font-display font-bold text-xl tracking-tight text-hi mt-4">
+                    Note published
                   </h3>
-                  <button
-                    onClick={() => setShareOpen(false)}
-                    disabled={publishing}
-                    className="ml-auto text-mut hover:text-hi"
-                    aria-label="Close"
-                  >
-                    <X size={16} />
-                  </button>
-                </div>
-                <textarea
-                  value={shareText}
-                  onChange={(e) => setShareText(e.target.value)}
-                  rows={10}
-                  className="w-full px-3 py-2.5 bg-inset border border-line-strong rounded-[10px] text-hi text-sm font-mono outline-none focus:border-primary"
-                />
-                <p className="text-xs text-mut mt-2">
-                  Publishes a public note from your account
-                  {hexPubkey && hexPubkey !== session?.pubkey
-                    ? " and tags the subject."
-                    : "."}{" "}
-                  Edit it first if you like.
-                </p>
-                {shareResult && (
-                  <p className="mt-2 text-xs text-red-600 dark:text-red-400">
-                    {shareResult}
+                  <p className="text-sm text-mid mt-1.5">
+                    Your Dossier is live on Nostr
+                    {postedTagged ? ", and the subject was tagged" : ""}.
                   </p>
-                )}
-                <div className="flex gap-3 mt-4">
-                  <button
-                    onClick={() => setShareOpen(false)}
-                    disabled={publishing}
-                    className="flex-1 px-4 py-2 bg-inset border border-line-2 text-mid hover:text-hi rounded-[10px] text-sm font-semibold"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    onClick={handlePublish}
-                    disabled={publishing || !shareText.trim()}
-                    className="flex-1 px-4 py-2 bg-gradient-to-b from-primary to-primary-deep text-white rounded-[10px] text-sm font-semibold disabled:opacity-50 flex items-center justify-center gap-2"
-                  >
-                    {publishing ? (
-                      <Loader2 size={15} className="animate-spin" />
-                    ) : (
-                      <Send size={15} />
-                    )}
-                    {publishing ? "Publishing…" : "Publish note"}
-                  </button>
+                  {postedRelays && (
+                    <p className="text-xs text-mut mt-1">
+                      Accepted by {postedRelays.accepted} of {postedRelays.total}{" "}
+                      {postedRelays.total === 1 ? "relay" : "relays"}. It can take
+                      a moment to show up in clients.
+                    </p>
+                  )}
+                  <div className="mt-6 grid gap-2.5">
+                    <a
+                      href={postedLink}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="px-4 py-2.5 bg-gradient-to-b from-primary to-primary-deep text-white rounded-[10px] text-sm font-semibold flex items-center justify-center gap-2"
+                    >
+                      <ExternalLink size={15} />
+                      View note on Jumble
+                    </a>
+                    <button
+                      onClick={async () => {
+                        if (
+                          postedNoteId &&
+                          (await copyToClipboard(postedNoteId))
+                        ) {
+                          setLinkCopied(true);
+                          setTimeout(() => setLinkCopied(false), 2000);
+                        }
+                      }}
+                      className="px-4 py-2.5 bg-inset border border-line-2 text-mid hover:text-hi rounded-[10px] text-sm font-semibold flex items-center justify-center gap-2"
+                    >
+                      {linkCopied ? <Check size={15} /> : <Copy size={15} />}
+                      {linkCopied ? "nevent copied" : "Copy nevent"}
+                    </button>
+                    <button
+                      onClick={() => setShareOpen(false)}
+                      className="px-4 py-2 text-sm font-semibold text-mut hover:text-hi transition-colors"
+                    >
+                      Done
+                    </button>
+                  </div>
                 </div>
-              </>
-            )}
-          </div>
-        </div>
-      )}
+              ) : (
+                <>
+                  <div className="flex items-center mb-3">
+                    <h3 className="font-display font-semibold text-base tracking-tight text-hi">
+                      Share as note
+                    </h3>
+                    <button
+                      onClick={() => setShareOpen(false)}
+                      disabled={publishing}
+                      className="ml-auto text-mut hover:text-hi"
+                      aria-label="Close"
+                    >
+                      <X size={16} />
+                    </button>
+                  </div>
+                  {shareStep === "review" ? (
+                    <NoteReview
+                      content={shareText}
+                      tags={shareTags()}
+                      mentionNames={
+                        hexPubkey
+                          ? {
+                              [hexPubkey]: getDisplayName(
+                                subject ?? undefined,
+                                subjectNpub ? shortNpubLabel(subjectNpub) : "them",
+                              ),
+                            }
+                          : undefined
+                      }
+                      posting={publishing}
+                      postingLabel="Publishing…"
+                      error={shareResult}
+                      confirmLabel="Publish note"
+                      onBack={() => {
+                        setShareResult(null);
+                        setShareStep("edit");
+                      }}
+                      onConfirm={handlePublish}
+                    />
+                  ) : (
+                    <>
+                      <textarea
+                        value={shareText}
+                        onChange={(e) => setShareText(e.target.value)}
+                        rows={10}
+                        className="w-full px-3 py-2.5 bg-inset border border-line-strong rounded-[10px] text-hi text-sm font-mono outline-none focus:border-primary"
+                      />
+                      <p className="text-xs text-mut mt-2">
+                        Edit it first if you like, then preview exactly what will
+                        be posted
+                        {hexPubkey && hexPubkey !== session?.pubkey
+                          ? ". The subject will be tagged."
+                          : "."}
+                      </p>
+                      <div className="flex gap-3 mt-4">
+                        <button
+                          onClick={() => setShareOpen(false)}
+                          className="flex-1 px-4 py-2 bg-inset border border-line-2 text-mid hover:text-hi rounded-[10px] text-sm font-semibold"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          onClick={() => setShareStep("review")}
+                          disabled={!shareText.trim()}
+                          className="flex-1 px-4 py-2 bg-gradient-to-b from-primary to-primary-deep text-white rounded-[10px] text-sm font-semibold disabled:opacity-50 flex items-center justify-center gap-2"
+                        >
+                          <Eye size={15} />
+                          Preview post
+                        </button>
+                      </div>
+                    </>
+                  )}
+                </>
+              )}
+            </div>
+          </div>,
+          document.body,
+        )}
+      {firstNoteOpen &&
+        firstNoteShare &&
+        age?.firstNote &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm"
+            onClick={() => !firstNotePublishing && setFirstNoteOpen(false)}
+          >
+            <div
+              className="panel relative rounded-xl border border-line shadow-panel w-full max-w-lg p-5 max-h-[90vh] overflow-y-auto"
+              onClick={(e) => e.stopPropagation()}
+            >
+              {firstNotePostedLink ? (
+                <div className="text-center py-4">
+                  <div className="mx-auto w-16 h-16 rounded-full bg-green-500/15 flex items-center justify-center">
+                    <CheckCircle2
+                      size={36}
+                      className="text-green-600 dark:text-green-400"
+                    />
+                  </div>
+                  <h3 className="font-display font-bold text-xl tracking-tight text-hi mt-4">
+                    Note published
+                  </h3>
+                  <p className="text-sm text-mid mt-1.5">
+                    Your first note is live again as #MyFirstNote.
+                  </p>
+                  <div className="mt-6 grid gap-2.5">
+                    <a
+                      href={firstNotePostedLink}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="px-4 py-2.5 bg-gradient-to-b from-primary to-primary-deep text-white rounded-[10px] text-sm font-semibold flex items-center justify-center gap-2"
+                    >
+                      <ExternalLink size={15} />
+                      View note on Jumble
+                    </a>
+                    <button
+                      onClick={() => setFirstNoteOpen(false)}
+                      className="px-4 py-2 text-sm font-semibold text-mut hover:text-hi transition-colors"
+                    >
+                      Done
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <>
+                  <div className="flex items-center mb-3">
+                    <h3 className="font-display font-semibold text-base tracking-tight text-hi">
+                      Repost your first note
+                    </h3>
+                    <button
+                      onClick={() => setFirstNoteOpen(false)}
+                      disabled={firstNotePublishing}
+                      className="ml-auto text-mut hover:text-hi"
+                      aria-label="Close"
+                    >
+                      <X size={16} />
+                    </button>
+                  </div>
+                  <NoteReview
+                    content={firstNoteShare.content}
+                    tags={firstNoteShare.tags}
+                    quote={{
+                      content: age.firstNote.content,
+                      createdAt: age.firstNote.created_at,
+                      authorName: getDisplayName(subject ?? undefined, "You"),
+                      authorPicture: subject?.picture,
+                    }}
+                      posting={firstNotePublishing}
+                    postingLabel="Publishing…"
+                    error={firstNoteError}
+                    confirmLabel="Publish note"
+                    onBack={() => setFirstNoteOpen(false)}
+                    onConfirm={handleFirstNotePublish}
+                  />
+                </>
+              )}
+            </div>
+          </div>,
+          document.body,
+        )}
     </AppShell>
   );
 }
@@ -1094,14 +1456,16 @@ function Section({
   status,
   progress,
   action,
+  className = "",
   children,
 }: {
   icon: React.ReactNode;
-  tone: "purple" | "orange" | "red" | "green" | "amber" | "blue";
+  tone: "purple" | "orange" | "red" | "green" | "amber" | "blue" | "cyan";
   title: string;
   status: Status;
   progress?: string;
   action?: { href: string; label: string };
+  className?: string;
   children?: React.ReactNode;
 }) {
   const tones: Record<string, string> = {
@@ -1111,9 +1475,12 @@ function Section({
     green: "bg-green-500/15 text-green-700 dark:text-green-400",
     amber: "bg-amber-500/15 text-amber-700 dark:text-amber-400",
     blue: "bg-blue-500/15 text-blue-700 dark:text-blue-400",
+    cyan: "bg-cyan-500/15 text-cyan-700 dark:text-cyan-400",
   };
   return (
-    <section className="panel relative rounded-xl border border-line shadow-panel p-5 flex flex-col">
+    <section
+      className={`panel relative min-w-0 rounded-xl border border-line shadow-panel p-5 flex flex-col ${className}`}
+    >
       <div className="flex items-center gap-2.5 mb-3">
         <span
           className={`w-7 h-7 rounded-lg flex items-center justify-center flex-none ${tones[tone]}`}
@@ -1186,4 +1553,15 @@ function FootprintRow({
       <span className={ok || warn ? "text-mid" : "text-mut"}>{label}</span>
     </li>
   );
+}
+
+function shortNpubLabel(npub: string): string {
+  return `${npub.slice(0, 12)}…`;
+}
+
+function formatMonthYear(unix: number): string {
+  return new Date(unix * 1000).toLocaleDateString("en-US", {
+    month: "short",
+    year: "numeric",
+  });
 }

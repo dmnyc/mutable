@@ -587,7 +587,7 @@ export default function Reciprocals({
             target="_blank"
             rel="noopener noreferrer"
             className="p-2 text-blue-600 dark:text-blue-400 hover:bg-gray-200 dark:hover:bg-gray-600 rounded transition-colors"
-            title="View on Nostr Archives"
+            title="View on Jumble"
           >
             <ExternalLink size={16} />
           </a>
@@ -661,7 +661,7 @@ export default function Reciprocals({
                     setShowProfileResults(true);
                   }
                 }}
-                placeholder="Enter username, NIP-05, npub, or pubkey..."
+                placeholder="Enter name, NIP-05, npub, or pubkey..."
                 className="w-full px-4 py-3 pr-10 bg-white dark:bg-gray-700 border border-gray-300 dark:border-gray-600 rounded-lg text-gray-900 dark:text-white"
                 disabled={searchingUser || checking}
               />

@@ -30,8 +30,19 @@ import {
 } from "@/types";
 import { useStore } from "./store";
 import { Signer } from "./signers";
-import { extractTagReason, extractTagEventRef } from "@/lib/utils/nostrHelpers";
-import { naSuggest, naCountEvents, naMetadata } from "./nostrArchives";
+import {
+  extractTagReason,
+  extractTagEventRef,
+  extractTagEventRelay,
+} from "@/lib/utils/nostrHelpers";
+import {
+  brainstormCountEvents,
+  brainstormMetadata,
+  brainstormSearchProfiles,
+  type BrainstormProfile,
+} from "./brainstorm";
+import { dmEventToMeta } from "./dmEnvelopes";
+import { filterHealthyRelays, recordRelayScanOutcomes } from "./relayHealth";
 
 // Default relay list - reliable, well-maintained relays
 // Based on what works consistently across clients in 2025
@@ -148,6 +159,30 @@ export function getExpandedRelayList(
   }
 
   return Array.from(relaySet);
+}
+
+// Relay set for network-wide mute/block scans (Mute-o-Scope, Muteuals,
+// Dossier's mute card): the expanded list plus the KNOWN_RELAYS archival
+// tail. Each tail relay contributes a small measured share of discoverable
+// kind:10000 results on its own, and any stale copies it serves are
+// filtered out by the unblock-verification pass in searchMutealsNetworkWide,
+// so breadth no longer buys false positives.
+export function getMuteScanRelayList(userRelays: string[]): string[] {
+  // cache0-2.primal.net are Primal's cache tier: they accept subscriptions
+  // and answer EOSE but never resolve "#p" tag queries, so in a mute scan
+  // they are pure dead weight. They stay in KNOWN_RELAYS for other tools.
+  // relay.ditto.pub measured the second-highest kind:10000 "#p" yield of
+  // every relay probed (~50 events in ~1s), so it earns a slot.
+  const NON_SCAN_RELAYS = new Set([
+    "wss://cache0.primal.net",
+    "wss://cache1.primal.net",
+    "wss://cache2.primal.net",
+  ]);
+  return normalizeRelayList([
+    ...getExpandedRelayList(userRelays),
+    ...KNOWN_RELAYS,
+    "wss://relay.ditto.pub",
+  ]).filter((relay) => !NON_SCAN_RELAYS.has(relay));
 }
 
 // Namespace tags for community packs
@@ -429,6 +464,7 @@ async function decryptPrivateMutes(
       const [tagType, value, ...rest] = tag;
       const reason = extractTagReason(rest);
       const eventRef = extractTagEventRef(rest);
+      const eventRelay = extractTagEventRelay(rest);
 
       switch (tagType) {
         case "p":
@@ -437,6 +473,7 @@ async function decryptPrivateMutes(
             value,
             reason,
             eventRef,
+            eventRelay,
             private: true,
           });
           break;
@@ -446,6 +483,7 @@ async function decryptPrivateMutes(
             value,
             reason,
             eventRef,
+            eventRelay,
             private: true,
           });
           break;
@@ -455,6 +493,7 @@ async function decryptPrivateMutes(
             value,
             reason,
             eventRef,
+            eventRelay,
             private: true,
           });
           break;
@@ -494,6 +533,7 @@ export async function parseMuteListEvent(
     const [tagType, value, ...rest] = tag;
     const reason = extractTagReason(rest);
     const eventRef = extractTagEventRef(rest);
+    const eventRelay = extractTagEventRelay(rest);
 
     switch (tagType) {
       case "p":
@@ -502,6 +542,7 @@ export async function parseMuteListEvent(
           value,
           reason,
           eventRef,
+          eventRelay,
           private: false,
         });
         break;
@@ -511,6 +552,7 @@ export async function parseMuteListEvent(
           value,
           reason,
           eventRef,
+          eventRelay,
           private: false,
         });
         break;
@@ -526,6 +568,7 @@ export async function parseMuteListEvent(
             value,
             reason,
             eventRef,
+            eventRelay,
             private: false,
           });
         }
@@ -595,6 +638,10 @@ export function muteListToTags(muteList: MuteList): string[][] {
     // Add eventRef if present
     if (item.eventRef) {
       tag.push(item.eventRef);
+      // Keep the relay hint seen with the event, so the reference stays findable
+      if (item.eventRelay) {
+        tag.push(item.eventRelay);
+      }
     }
     tags.push(tag);
   });
@@ -608,6 +655,9 @@ export function muteListToTags(muteList: MuteList): string[][] {
     // Add eventRef if present
     if (item.eventRef) {
       tag.push(item.eventRef);
+      if (item.eventRelay) {
+        tag.push(item.eventRelay);
+      }
     }
     tags.push(tag);
   });
@@ -621,6 +671,9 @@ export function muteListToTags(muteList: MuteList): string[][] {
     // Add eventRef if present
     if (item.eventRef) {
       tag.push(item.eventRef);
+      if (item.eventRelay) {
+        tag.push(item.eventRelay);
+      }
     }
     tags.push(tag);
   });
@@ -776,6 +829,29 @@ export async function publishToRelaysDetailed(
     pending: urls.length - accepted.length - rejected.length,
     total: urls.length,
   };
+}
+
+/**
+ * Republish an already-signed event (anyone's) so relays that lack it can
+ * serve it. Returns the relays that accepted it; [] when none did.
+ */
+export async function rebroadcastEvent(
+  event: Event,
+  relays: string[],
+): Promise<string[]> {
+  if (relays.length === 0) return [];
+  try {
+    const report = await publishToRelaysDetailed(
+      getPool(),
+      relays,
+      event,
+      10000,
+      2000,
+    );
+    return report.accepted;
+  } catch {
+    return [];
+  }
 }
 
 // Publish mute list (handles both public and private mutes)
@@ -1697,6 +1773,12 @@ export async function fetchProfile(
   }
 }
 
+// Primal cache event kinds worth keeping: profiles, and its pubkey →
+// follower-count maps (10000108 alongside user_search results, 10000133 from
+// user_infos). Everything else it sends (media metadata, badges) is dropped.
+const PRIMAL_FOLLOWER_KINDS = new Set([10000108, 10000133]);
+const PRIMAL_KEPT_KINDS = new Set([0, ...PRIMAL_FOLLOWER_KINDS]);
+
 // Primal cache WebSocket connection
 let primalWs: WebSocket | null = null;
 let primalConnected = false;
@@ -1765,7 +1847,7 @@ async function connectToPrimal(): Promise<boolean> {
 
           if (type === "EVENT" && primalPendingRequests.has(requestId)) {
             const request = primalPendingRequests.get(requestId)!;
-            if (payload && payload.kind === 0) {
+            if (payload && PRIMAL_KEPT_KINDS.has(payload.kind)) {
               request.results.push(payload);
             }
           }
@@ -1808,8 +1890,11 @@ async function connectToPrimal(): Promise<boolean> {
   }
 }
 
-// Search Primal cache
-async function searchPrimalCache(query: string, limit: number): Promise<any[]> {
+// One request to the Primal cache, resolved at EOSE.
+async function primalCacheRequest(
+  cache: [string, Record<string, unknown>],
+  timeoutMs: number = 5000,
+): Promise<any[]> {
   const connected = await connectToPrimal();
   if (!connected) {
     throw new Error("Failed to connect to Primal cache");
@@ -1820,8 +1905,8 @@ async function searchPrimalCache(query: string, limit: number): Promise<any[]> {
   return new Promise((resolve, reject) => {
     const timeout = setTimeout(() => {
       primalPendingRequests.delete(requestId);
-      reject(new Error("Search timeout"));
-    }, 5000);
+      reject(new Error("Primal cache timeout"));
+    }, timeoutMs);
 
     primalPendingRequests.set(requestId, {
       resolve,
@@ -1830,23 +1915,62 @@ async function searchPrimalCache(query: string, limit: number): Promise<any[]> {
       results: [],
     });
 
-    const searchQuery = [
-      "REQ",
-      requestId,
-      {
-        cache: [
-          "user_search",
-          {
-            query,
-            limit,
-          },
-        ],
-      },
-    ];
-
-    primalWs!.send(JSON.stringify(searchQuery));
+    primalWs!.send(JSON.stringify(["REQ", requestId, { cache }]));
   });
 }
+
+/** Merge Primal's pubkey → follower-count events into one map. */
+function primalFollowerCounts(events: any[]): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const event of events) {
+    if (!PRIMAL_FOLLOWER_KINDS.has(event?.kind)) continue;
+    try {
+      const parsed = JSON.parse(event.content);
+      for (const [pubkey, count] of Object.entries(parsed ?? {})) {
+        if (typeof count === "number") counts.set(pubkey.toLowerCase(), count);
+      }
+    } catch {
+      // skip malformed content
+    }
+  }
+  return counts;
+}
+
+// Search Primal cache: kind:0 matches plus follower counts for them.
+async function searchPrimalCache(query: string, limit: number): Promise<any[]> {
+  return primalCacheRequest(["user_search", { query, limit }]);
+}
+
+/** Follower counts from Primal for the given pubkeys. Empty on any failure. */
+async function fetchPrimalFollowerCounts(
+  pubkeys: string[],
+  timeoutMs: number = 2500,
+): Promise<Map<string, number>> {
+  if (pubkeys.length === 0) return new Map();
+  try {
+    const events = await primalCacheRequest(
+      ["user_infos", { pubkeys }],
+      timeoutMs,
+    );
+    return primalFollowerCounts(events);
+  } catch {
+    return new Map();
+  }
+}
+
+function profileFromBrainstorm(p: BrainstormProfile): Profile {
+  return {
+    pubkey: p.pubkey,
+    name: p.name,
+    display_name: p.display_name,
+    about: p.about,
+    picture: p.picture,
+    nip05: p.nip05,
+    lud16: p.lud16,
+  };
+}
+
+const isBridged = (nip05?: string) => !!nip05 && nip05.includes("mostr.pub");
 
 // Search profiles by query string (searches name, display_name, nip05)
 export async function searchProfiles(
@@ -1872,31 +1996,29 @@ export async function searchProfiles(
     return profile ? [profile] : [];
   }
 
-  // Try the nostrarchives index first — it indexes profiles network-wide, so
-  // it finds users whose metadata never reached our relay set. Falls through
-  // to the Primal cache and then relay search if it's unavailable or empty.
-  try {
-    const naResults = await naSuggest(query, limit);
-    if (naResults.length > 0) {
-      console.log(`✅ nostrarchives returned ${naResults.length} results`);
-      const profiles: Profile[] = [];
-      for (const p of naResults) {
-        // Filter out mostr.pub bridged profiles, matching the other paths.
-        if (p.nip05 && p.nip05.includes("mostr.pub")) continue;
-        profiles.push({
-          pubkey: p.pubkey,
-          name: p.name,
-          display_name: p.display_name || p.preferred_name,
-          about: p.about,
-          picture: p.picture,
-          nip05: p.nip05,
-          follower_count: p.follower_count,
-        });
+  // Signed in: Brainstorm ranks matches through the viewer's web of trust,
+  // which puts the real account above impostors sharing its name. Primal's
+  // follower counts are added after. Signed out there's no one to rank by,
+  // and unranked Brainstorm results lead with impostors, so Primal goes first.
+  const viewer = useStore.getState().session?.pubkey;
+  if (viewer) {
+    try {
+      const ranked = (await brainstormSearchProfiles(query, limit, viewer))
+        .filter((p) => !isBridged(p.nip05))
+        .slice(0, limit);
+      if (ranked.length > 0) {
+        console.log(`✅ Brainstorm returned ${ranked.length} results`);
+        const counts = await fetchPrimalFollowerCounts(
+          ranked.map((p) => p.pubkey),
+        );
+        return ranked.map((p) => ({
+          ...profileFromBrainstorm(p),
+          follower_count: counts.get(p.pubkey),
+        }));
       }
-      if (profiles.length > 0) return profiles;
+    } catch (error) {
+      console.warn("Brainstorm search failed, falling back:", error);
     }
-  } catch (error) {
-    console.warn("nostrarchives search failed, falling back:", error);
   }
 
   // Try Primal cache next for comprehensive search results
@@ -1907,13 +2029,15 @@ export async function searchProfiles(
     if (primalResults && primalResults.length > 0) {
       console.log(`✅ Primal cache returned ${primalResults.length} results`);
 
+      const counts = primalFollowerCounts(primalResults);
       const profiles: Profile[] = [];
       for (const event of primalResults) {
+        if (event.kind !== 0) continue;
         try {
           const metadata = JSON.parse(event.content);
 
           // Filter out mostr.pub bridged profiles
-          if (metadata.nip05 && metadata.nip05.includes("mostr.pub")) {
+          if (isBridged(metadata.nip05)) {
             continue;
           }
 
@@ -1925,6 +2049,7 @@ export async function searchProfiles(
             picture: metadata.picture,
             nip05: metadata.nip05,
             lud16: metadata.lud16,
+            follower_count: counts.get(String(event.pubkey).toLowerCase()),
           };
 
           profiles.push(profile);
@@ -1933,13 +2058,26 @@ export async function searchProfiles(
         }
       }
 
-      return profiles;
+      if (profiles.length > 0) return profiles;
     }
   } catch (error) {
     console.warn(
       "⚠️ Primal cache search failed, falling back to relay search:",
       error,
     );
+  }
+
+  // Signed out and Primal came up empty: unranked Brainstorm still beats
+  // scanning recent profiles on a few relays.
+  if (!viewer) {
+    try {
+      const unranked = (await brainstormSearchProfiles(query, limit))
+        .filter((p) => !isBridged(p.nip05))
+        .slice(0, limit);
+      if (unranked.length > 0) return unranked.map(profileFromBrainstorm);
+    } catch (error) {
+      console.warn("Brainstorm search failed, falling back:", error);
+    }
   }
 
   // Fallback: fetch recent profiles from relays and filter by query
@@ -2363,19 +2501,16 @@ export async function fetchNoteCount(
     console.warn("NIP-45 COUNT failed, falling back to fetch:", error);
   }
 
-  // 2. Try the nostrarchives index. Few relays implement NIP-45, so without
-  // this most users would fall through to the capped relay scan below.
+  // 2. Ask the Brainstorm archive for an exact NIP-45 count. Few general
+  // relays implement COUNT, so without this most users would fall through to
+  // the capped relay scan below.
   try {
-    const archived = await naCountEvents(pubkey, 1, NOTE_FETCH_CAP);
-    if (archived && archived.count > 0) {
-      return {
-        count: archived.count,
-        isCapped: archived.isCapped,
-        method: "archive",
-      };
+    const archived = await brainstormCountEvents(pubkey, 1);
+    if (archived !== null && archived > 0) {
+      return { count: archived, isCapped: false, method: "archive" };
     }
   } catch (error) {
-    console.warn("nostrarchives count failed, falling back to fetch:", error);
+    console.warn("Brainstorm count failed, falling back to fetch:", error);
   }
 
   // 3. Fall back to fetching and counting unique events.
@@ -2440,6 +2575,10 @@ export interface ScanSummary {
 // unless every relay has already answered.
 const EMPTY_SCAN_MIN_MS = 15000;
 
+// Per-batch ceiling for the unblock-verification pass below. Relays answer
+// author queries quickly, so this only binds on stalled connections.
+const VERIFY_MAX_WAIT_MS = 10000;
+
 export async function searchMutealsNetworkWide(
   userPubkey: string,
   relays: string[] = DEFAULT_RELAYS,
@@ -2458,12 +2597,31 @@ export async function searchMutealsNetworkWide(
   const muteuals: MutealResult[] = [];
   const seenPubkeys = new Set<string>();
 
+  // Prune relays that have failed the last few scans (see lib/relayHealth.ts;
+  // the outcomes this scan records below feed the same store). Reassigning
+  // the parameter keeps the subscription, EOSE quorum, verification batches
+  // and the follow-list fetch all on the same pruned set.
+  const healthyRelays = filterHealthyRelays(relays);
+  if (healthyRelays.length < relays.length) {
+    const skipped = relays.filter((relay) => !healthyRelays.includes(relay));
+    console.log(
+      `🔌 Skipping ${skipped.length} relay(s) with repeated scan failures: ${skipped.join(", ")}`,
+    );
+    diag(
+      "Skipped relays",
+      `${skipped.length} of ${relays.length} skipped after repeated failures: ${skipped.join(", ")}`,
+    );
+    relays = healthyRelays;
+  }
+
   // Query all mute lists (kind 10000) that contain the user's pubkey in PUBLIC tags
   // Per NIP-51, kind 10000 mute lists have:
   // - PUBLIC mutes in the 'tags' array (what we search)
   // - PRIVATE mutes encrypted in the 'content' field (which we cannot see)
-  // NOTE: Kind 10000 is a REPLACEABLE event, meaning each user should only have ONE
-  // But we might get multiple old versions from different relays
+  // NOTE: Kind 10000 is a REPLACEABLE event, so each RELAY returns at most
+  // one (its latest) version per author — but different relays can hold
+  // different versions, and the #p filter can only surface the ones that
+  // still contain the user. The verification pass below deals with that.
 
   console.log(
     `🔍 Searching ${relays.length} relays for mute lists containing ${userPubkey.substring(0, 8)}...`,
@@ -2742,15 +2900,89 @@ export async function searchMutealsNetworkWide(
     `${eventsByAuthor.size} after dedup (${events.length - eventsByAuthor.size} duplicate/stale removed)`,
   );
 
-  // Note: We previously had a "verification step" that re-fetched events for each author
-  // to check if they had newer events where the user was unmuted. However, this is
-  // unnecessary because:
-  // 1. Kind 10000 is a REPLACEABLE event - relays automatically return only the latest version
-  // 2. The #p filter already ensures we only get events where the user IS muted
-  // 3. The verification step caused timeouts and data loss on mobile
-  // 4. If someone unmuted you, their latest event wouldn't match the #p filter anyway
-  //
-  // Therefore, we trust the initial query results as authoritative.
+  // Verification pass. The claim that used to live here — no re-check
+  // needed because kind:10000 is replaceable and "relays automatically
+  // return only the latest version" — is true per relay but false across
+  // them. The #p filter guarantees we only ever receive lists that DO
+  // contain the user: when someone unblocks and republishes without the
+  // p tag, that newest list no longer matches the filter, while relays
+  // that never saw it keep serving the old copy. The dedup above cannot
+  // help — the fresh event is invisible to this scan. Measured on a
+  // user-reported case, 7 of 51 reported blockers had unblocked, some over
+  // a year earlier. So: re-fetch each candidate author's latest
+  // kind:10000 with no #p filter (batched, so this costs a few extra
+  // queries, not one per blocker) and drop anyone whose newest list omits
+  // the user. Authors we can't get fresher data for keep their scan
+  // result — dropping them would trade false positives for false
+  // negatives on flaky relays.
+  const candidateAuthors = [...eventsByAuthor.keys()];
+  const latestByAuthor = new Map<string, Event>();
+  let unblockedCount = 0;
+  let unverifiedCount = 0;
+
+  if (candidateAuthors.length > 0) {
+    diag(
+      "Verifying candidates",
+      `Re-checking ${candidateAuthors.length} candidate${candidateAuthors.length === 1 ? "" : "s"} against their newest mute lists...`,
+    );
+    const verifiedLatest = new Map<string, Event>();
+    const VERIFY_BATCH_SIZE = 100;
+    for (let i = 0; i < candidateAuthors.length; i += VERIFY_BATCH_SIZE) {
+      if (abortSignal?.aborted) break;
+      const batch = candidateAuthors.slice(i, i + VERIFY_BATCH_SIZE);
+      try {
+        const batchEvents = await pool.querySync(
+          relays,
+          { kinds: [MUTE_LIST_KIND], authors: batch },
+          { maxWait: VERIFY_MAX_WAIT_MS },
+        );
+        for (const ev of batchEvents) {
+          const cur = verifiedLatest.get(ev.pubkey);
+          if (!cur || ev.created_at > cur.created_at) {
+            verifiedLatest.set(ev.pubkey, ev);
+          }
+        }
+      } catch (error) {
+        console.warn(
+          `Verification batch ${Math.floor(i / VERIFY_BATCH_SIZE) + 1} failed; keeping scan results for those authors:`,
+          error,
+        );
+      }
+    }
+
+    for (const [author, scanEvent] of eventsByAuthor) {
+      const fresher = verifiedLatest.get(author);
+      if (!fresher) {
+        unverifiedCount++;
+        latestByAuthor.set(author, scanEvent);
+        continue;
+      }
+      // The verification query subsumes the scan (same relays, no #p
+      // filter), so its newest event per author is the newest we know of.
+      // Equal timestamps with a different id mean a client republished
+      // without bumping created_at; trust the version without the user,
+      // since a false "this person blocks you" does real harm.
+      const fresherIsNewest = fresher.created_at >= scanEvent.created_at;
+      const stillMutes = fresher.tags.some(
+        (tag) => tag[0] === "p" && tag[1] === userPubkey,
+      );
+      if (fresherIsNewest && !stillMutes) {
+        unblockedCount++;
+        console.log(
+          `↩️  ${author.substring(0, 8)} no longer mutes this pubkey (list from ${new Date(fresher.created_at * 1000).toISOString()}); dropped`,
+        );
+        continue;
+      }
+      latestByAuthor.set(author, fresherIsNewest ? fresher : scanEvent);
+    }
+
+    diag(
+      "Unblock check",
+      unblockedCount > 0
+        ? `${unblockedCount} of ${candidateAuthors.length} no longer list this pubkey and were removed (${unverifiedCount} couldn't be re-checked, kept)`
+        : `All ${candidateAuthors.length} candidates still list this pubkey in their newest mute list`,
+    );
+  }
 
   // Get user's follow list to check if they're following the muteals
   const followListEvent = await fetchFollowList(userPubkey, relays);
@@ -2760,8 +2992,8 @@ export async function searchMutealsNetworkWide(
       .map((tag) => tag[1]) || [],
   );
 
-  // Now iterate through only the LATEST event per author
-  for (const event of eventsByAuthor.values()) {
+  // Now iterate through only the VERIFIED LATEST event per author
+  for (const event of latestByAuthor.values()) {
     // Check if scan was aborted
     if (abortSignal?.aborted) {
       console.log(`Scan aborted after checking ${seenPubkeys.size} authors`);
@@ -2815,11 +3047,11 @@ export async function searchMutealsNetworkWide(
 
   diag(
     "Confirmed matches",
-    `${muteuals.length} of ${eventsByAuthor.size} authors list this pubkey in a p-tag`,
+    `${muteuals.length} of ${latestByAuthor.size} verified authors list this pubkey in a p-tag`,
   );
   const mismatchWarning =
-    eventsByAuthor.size > 0 && muteuals.length === 0
-      ? `Relays returned ${eventsByAuthor.size} lists but none contained this exact pubkey.`
+    latestByAuthor.size > 0 && muteuals.length === 0
+      ? `Relays returned ${latestByAuthor.size} lists but none contained this exact pubkey.`
       : undefined;
 
   if (mismatchWarning) {
@@ -2828,13 +3060,15 @@ export async function searchMutealsNetworkWide(
     diag("⚠️ Mismatch", `${mismatchWarning} Check the pubkey above.`);
   }
 
-  onSummary?.(
-    buildSummary(events, {
-      uniqueAuthors: eventsByAuthor.size,
-      confirmedMatches: muteuals.length,
-      warning: mismatchWarning,
-    }),
-  );
+  const finalSummary = buildSummary(events, {
+    uniqueAuthors: latestByAuthor.size,
+    confirmedMatches: muteuals.length,
+    warning: mismatchWarning,
+  });
+  // Feed this scan's per-relay connectivity back into the health store so
+  // the next scan can skip whatever just failed.
+  recordRelayScanOutcomes(finalSummary.relayStats);
+  onSummary?.(finalSummary);
 
   return muteuals;
 }
@@ -3212,7 +3446,7 @@ export async function searchReportsNetworkWide(
   return reports;
 }
 
-// Bulk profile lookup: nostrarchives metadata first (500 pubkeys per POST),
+// Bulk profile lookup: the Brainstorm archive first (500 pubkeys per filter),
 // then relay fetchProfile for whoever the archive missed. Used by Reportable
 // so enrichment doesn't crawl one profile per batch.
 export async function fetchProfilesBulk(
@@ -3227,16 +3461,9 @@ export async function fetchProfilesBulk(
   if (wanted.length === 0) return map;
 
   // Stage 1: archive bulk lookup
-  const archived = await naMetadata(wanted);
+  const archived = await brainstormMetadata(wanted);
   for (const p of archived) {
-    map.set(p.pubkey, {
-      pubkey: p.pubkey,
-      name: p.preferred_name || p.name,
-      display_name: p.display_name,
-      picture: p.picture,
-      nip05: p.nip05,
-      about: p.about,
-    });
+    map.set(p.pubkey, profileFromBrainstorm(p));
   }
   onProgress?.(map.size, wanted.length);
 
@@ -5031,32 +5258,10 @@ function generateDMHeatmapData(
     }
   >();
 
-  const tagValue = (event: Event, name: string): string | undefined =>
-    event.tags.find((t) => t[0] === name)?.[1] || undefined;
-
   // Capture the envelope metadata that is public even though the body is
   // encrypted — this is what powers the heatmap day drill-down.
-  const toMeta = (
-    event: Event,
-    direction: "sent" | "received",
-  ): import("@/types").DMMessageMeta => {
-    // For sent DMs the counterparty is the p-tagged recipient; for received
-    // DMs it's the event author.
-    const counterparty =
-      direction === "sent" ? tagValue(event, "p") || "" : event.pubkey;
-    const expiration = tagValue(event, "expiration");
-
-    return {
-      eventId: event.id,
-      createdAt: event.created_at,
-      direction,
-      counterparty,
-      contentLength: event.content?.length ?? 0,
-      client: tagValue(event, "client"),
-      replyToEventId: tagValue(event, "e"),
-      expiresAt: expiration ? Number(expiration) || undefined : undefined,
-    };
-  };
+  const toMeta = (event: Event, direction: "sent" | "received") =>
+    dmEventToMeta(event, direction);
 
   const record = (event: Event, direction: "sent" | "received") => {
     const date = new Date(event.created_at * 1000).toISOString().split("T")[0];
@@ -5249,6 +5454,77 @@ export async function fetchDMMetadata(
 }
 
 /**
+ * Deep-fetch one conversation: all kind:4 events between the target and a
+ * single counterparty, both directions. The global scan caps at the newest
+ * `limit` events per direction, which can drop older conversations entirely —
+ * this targeted query narrows the filter to one counterparty so relays
+ * return the full history.
+ */
+export async function fetchConversationEvents(
+  targetPubkey: string,
+  counterpartyPubkey: string,
+  relays: string[] = DEFAULT_RELAYS,
+  limit: number = 250,
+  abortSignal?: AbortSignal,
+): Promise<{ sent: Event[]; received: Event[] }> {
+  const pool = getPool();
+
+  let targetRelays: string[] = [];
+  try {
+    const { writeRelays, metadata } = await fetchRelayListFromNostr(
+      targetPubkey,
+    );
+    targetRelays = [
+      ...new Set([
+        ...writeRelays,
+        ...(metadata?.read ?? []),
+        ...(metadata?.both ?? []),
+      ]),
+    ];
+  } catch {
+    // Fall back to the caller's relays plus defaults.
+  }
+
+  const allRelays = [
+    ...new Set([...targetRelays, ...relays, ...DEFAULT_RELAYS]),
+  ].filter((r) => !r.includes("garden.zap.cooking"));
+  const expandedRelays = getExpandedRelayList(allRelays, 8);
+
+  const seen = new Set<string>();
+  const sent: Event[] = [];
+  const received: Event[] = [];
+
+  const runFilter = async (filter: Filter, direction: "sent" | "received") => {
+    const events = await pool.querySync(expandedRelays, {
+      ...filter,
+      limit,
+    });
+    for (const event of events) {
+      if (seen.has(event.id) || abortSignal?.aborted) continue;
+      seen.add(event.id);
+      if (direction === "sent") sent.push(event);
+      else received.push(event);
+    }
+  };
+
+  await runFilter(
+    { kinds: [DM_KIND], authors: [targetPubkey], "#p": [counterpartyPubkey] },
+    "sent",
+  );
+  if (abortSignal?.aborted) throw new Error("Aborted");
+  await runFilter(
+    {
+      kinds: [DM_KIND],
+      authors: [counterpartyPubkey],
+      "#p": [targetPubkey],
+    },
+    "received",
+  );
+
+  return { sent, received };
+}
+
+/**
  * Calculate a recency-weighted score for contact ranking
  * Uses exponential decay so recent messages count more than old ones
  * @param timestamps - Array of unix timestamps for all exchanges
@@ -5400,47 +5676,58 @@ export async function analyzeDMMetadata(
     });
   }
 
-  // Filter out contacts the user never responded to (likely spam/bots)
-  const engagedContacts = contacts.filter((c) => c.sentCount > 0);
-
-  // Sort by recency-weighted score (recent activity ranks higher)
-  engagedContacts.sort((a, b) => (b.recencyScore || 0) - (a.recencyScore || 0));
+  // Everyone counts as a contact, including people who only wrote and never
+  // got a reply — those relationships ("Left on Read", "Ghost") are exactly
+  // what the titles exist to label. Sorted by recency-weighted score so
+  // recent activity ranks higher.
+  contacts.sort((a, b) => (b.recencyScore || 0) - (a.recencyScore || 0));
 
   if (abortSignal?.aborted) throw new Error("Aborted");
 
   // 4. Generate heatmap data
   const heatmapData = generateDMHeatmapData(sent, received);
 
-  // 5. Fetch profiles for top contacts (limit to avoid overwhelming relays)
-  onProgress?.(
-    "Ranking the suspects...",
-    0,
-    Math.min(engagedContacts.length, 50),
+  // 5. Profiles in two stages: bulk archive lookup covers every contact
+  // cheaply, then the top 50 are re-fetched fresh from relays — the archive
+  // can lag by months, and stale picture URLs 404 and blank out the circle
+  // with fallback bots. Fresh wins where they overlap; archive covers the
+  // long tail.
+  onProgress?.("Ranking the suspects...", 0, contacts.length);
+
+  const profilesByPubkey = await fetchProfilesBulk(
+    contacts.map((contact) => contact.pubkey),
+    relays,
+    (current, total) => onProgress?.("Ranking the suspects...", current, total),
   );
 
-  const topContacts = engagedContacts.slice(0, 50);
-  const PROFILE_BATCH_SIZE = 5;
+  for (const contact of contacts) {
+    contact.profile = profilesByPubkey.get(contact.pubkey) || contact.profile;
+  }
 
-  for (let i = 0; i < topContacts.length; i += PROFILE_BATCH_SIZE) {
+  const FRESH_PROFILE_COUNT = 50;
+  const FRESH_PROFILE_BATCH = 5;
+  const topContacts = contacts.slice(0, FRESH_PROFILE_COUNT);
+
+  for (let i = 0; i < topContacts.length; i += FRESH_PROFILE_BATCH) {
     if (abortSignal?.aborted) throw new Error("Aborted");
 
-    const batch = topContacts.slice(i, i + PROFILE_BATCH_SIZE);
-    const profilePromises = batch.map((contact) =>
-      fetchProfile(contact.pubkey, relays).catch(() => null),
+    const batch = topContacts.slice(i, i + FRESH_PROFILE_BATCH);
+    const freshProfiles = await Promise.all(
+      batch.map((contact) =>
+        fetchProfile(contact.pubkey, relays).catch(() => null),
+      ),
     );
 
-    const profiles = await Promise.all(profilePromises);
-
     for (let j = 0; j < batch.length; j++) {
-      if (profiles[j]) {
-        batch[j].profile = profiles[j] || undefined;
+      if (freshProfiles[j]) {
+        batch[j].profile = freshProfiles[j] || undefined;
       }
     }
 
     onProgress?.(
       "Ranking the suspects...",
-      Math.min(i + PROFILE_BATCH_SIZE, topContacts.length),
-      Math.min(engagedContacts.length, 50),
+      Math.min(i + FRESH_PROFILE_BATCH, topContacts.length),
+      FRESH_PROFILE_COUNT,
     );
   }
 
@@ -5458,14 +5745,14 @@ export async function analyzeDMMetadata(
 
   onProgress?.(
     "Snooping intensifies...",
-    engagedContacts.length,
-    engagedContacts.length,
+    contacts.length,
+    contacts.length,
   );
 
   return {
     targetPubkey,
     targetProfile: targetProfile || undefined,
-    contacts: engagedContacts,
+    contacts: contacts,
     totalSent: sent.length,
     totalReceived: received.length,
     heatmapData,

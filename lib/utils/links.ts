@@ -1,10 +1,8 @@
 import { nip19 } from "nostr-tools";
 import { hexToNote } from "@/lib/nostr";
 
-// Nostr Archives is Mutable's viewer for profiles and notes. It only takes
-// hex ids, and it has no page for deleted notes or for other event kinds
-// (reports, deletions), so those still go to njump.
-const ARCHIVE = "https://nostrarchives.com";
+// Jumble is Mutable's viewer for profiles and notes. It has no page for
+// other event kinds (reports, deletions), so those still go to njump.
 const JUMBLE = "https://jumble.social";
 const HEX64 = /^[0-9a-f]{64}$/i;
 
@@ -22,10 +20,10 @@ function eventHex(ref: string): string | null {
   return null;
 }
 
-/** Generate a link to view a note on Nostr Archives. */
+/** Generate a link to view a note on Jumble. */
 export function getEventLink(eventId: string): string {
   const id = eventHex(eventId);
-  return id ? `${ARCHIVE}/notes/${id}` : "#";
+  return id ? `${JUMBLE}/notes/${nip19.noteEncode(id)}` : "#";
 }
 
 /**
@@ -35,7 +33,7 @@ export function getEventLink(eventId: string): string {
  */
 export function getPostedNoteLink(
   eventId: string,
-  hints: { relays?: string[]; author?: string } = {},
+  hints: { relays?: string[]; author?: string; kind?: number } = {},
 ): string {
   const nevent = getPostedNevent(eventId, hints);
   return nevent ? `https://jumble.social/notes/${nevent}` : "#";
@@ -44,17 +42,43 @@ export function getPostedNoteLink(
 /** The nevent behind getPostedNoteLink: the id plus relay and author hints. */
 export function getPostedNevent(
   eventId: string,
-  hints: { relays?: string[]; author?: string } = {},
+  hints: { relays?: string[]; author?: string; kind?: number } = {},
 ): string {
   try {
     return nip19.neventEncode({
       id: eventId,
       relays: hints.relays?.slice(0, 3),
       author: hints.author,
+      kind: hints.kind,
     });
   } catch {
     return "";
   }
+}
+
+/**
+ * The nevent for a muted note. A mute's `p` entry names the note's author,
+ * and a relay hint may sit after the note id in the tag, so the nevent
+ * carries both and a client can find the note even when it lives on a
+ * stream's relays instead of general ones.
+ */
+export function getMutedNevent(
+  eventId: string,
+  hints: { author?: string; relay?: string } = {},
+): string {
+  return getPostedNevent(eventId, {
+    author: hints.author,
+    relays: hints.relay ? [hints.relay] : undefined,
+  });
+}
+
+/** Link to a muted note on Jumble, with its author and relay hints. */
+export function getMutedEventLink(
+  eventId: string,
+  hints: { author?: string; relay?: string } = {},
+): string {
+  const nevent = getMutedNevent(eventId, hints);
+  return nevent ? `${JUMBLE}/notes/${nevent}` : "#";
 }
 
 /**
@@ -99,21 +123,9 @@ export function getAddressLink(coord: string): string {
   }
 }
 
-/** Generate a link to view a Nostr profile on Nostr Archives. */
+/** Generate a link to view a Nostr profile on Jumble. */
 export function getProfileLink(pubkey: string): string {
-  const trimmed = pubkey.trim();
-  if (HEX64.test(trimmed))
-    return `${ARCHIVE}/profiles/${trimmed.toLowerCase()}`;
-  try {
-    const decoded = nip19.decode(trimmed);
-    if (decoded.type === "npub") return `${ARCHIVE}/profiles/${decoded.data}`;
-    if (decoded.type === "nprofile") {
-      return `${ARCHIVE}/profiles/${decoded.data.pubkey}`;
-    }
-  } catch {
-    // not bech32
-  }
-  return "#";
+  return getJumbleProfileLink(pubkey);
 }
 
 /** Generate a link to view a Nostr profile in Jumble. */
