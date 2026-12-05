@@ -45,6 +45,7 @@ export interface BlossomScanInput {
   referencePageSize?: number;
   referenceMaxPages?: number;
   defaultServers?: string[];
+  customServers?: string[];
   concurrency?: number;
 }
 
@@ -114,6 +115,7 @@ export async function scanBlossom(
     serverList.servers,
     [],
     input.defaultServers ?? MUTABLE_BLOSSOM_SERVERS,
+    input.customServers ?? [],
   );
   callbacks.onServers?.(servers);
 
@@ -168,6 +170,7 @@ export async function scanBlossom(
       serverList.servers,
       referenced,
       input.defaultServers ?? MUTABLE_BLOSSOM_SERVERS,
+      input.customServers ?? [],
     );
     callbacks.onServers?.(servers);
     await listServers(
