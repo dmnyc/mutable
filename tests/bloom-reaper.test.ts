@@ -25,11 +25,17 @@ import {
 } from "@/lib/blossom/client";
 import {
   BLOSSOM_SERVER_LIST_KIND,
+  KNOWN_BLOSSOM_SERVERS,
   MUTABLE_BLOSSOM_SERVERS,
+  addCustomBlossomServer,
+  customServersStorageKey,
   fetchBlossomServerList,
+  loadCustomBlossomServers,
   mergeBlossomServers,
   newestReplaceable,
   parseBlossomServerList,
+  removeCustomBlossomServer,
+  saveCustomBlossomServers,
 } from "@/lib/blossom/servers";
 import {
   extractBlobReferences,
@@ -505,20 +511,98 @@ describe("server lists (kind 10063)", () => {
     expect(list.servers).toEqual(["https://mine.example"]);
   });
 
-  it("merges the user's servers first, then Mutable's, then referenced hosts", () => {
+  it("merges the user's servers first, then custom, then defaults, then referenced hosts", () => {
     const merged = mergeBlossomServers(
       ["https://mine.example", "https://blossom.band"],
       ["https://cdn.example", "https://mine.example"],
+      MUTABLE_BLOSSOM_SERVERS,
+      ["https://custom.example/", "https://mine.example"],
     );
     expect(merged.map((entry) => entry.server)).toEqual([
       "https://mine.example",
       "https://blossom.band",
+      "https://custom.example",
       ...MUTABLE_BLOSSOM_SERVERS.filter((s) => s !== "https://blossom.band"),
       "https://cdn.example",
     ]);
-    expect(merged[0].origins).toEqual(["list", "referenced"]);
+    expect(merged[0].origins).toEqual(["list", "custom", "referenced"]);
     expect(merged[1].origins).toEqual(["list", "mutable"]);
+    expect(merged[2].origins).toEqual(["custom"]);
+    expect(KNOWN_BLOSSOM_SERVERS).toContain("https://blossom.primal.net");
     expect(MUTABLE_BLOSSOM_SERVERS).toContain("https://blossom.nostr.build");
+    expect(MUTABLE_BLOSSOM_SERVERS).toContain("https://blossom.primal.net");
+  });
+});
+
+describe("custom Blossom servers", () => {
+  it("normalizes, validates, deduplicates, and removes custom servers", () => {
+    const first = addCustomBlossomServer([], "  My.Blossom.Example/ ");
+    expect(first).toEqual({
+      servers: ["https://my.blossom.example"],
+      added: "https://my.blossom.example",
+    });
+
+    const dup = addCustomBlossomServer(first.servers, "https://my.blossom.example///");
+    expect(dup.error).toBe("That server is already in your custom list.");
+    expect(dup.servers).toEqual(["https://my.blossom.example"]);
+
+    const alreadyDefault = addCustomBlossomServer(first.servers, "https://blossom.primal.net/");
+    expect(alreadyDefault.error).toBe("Already checked by default.");
+    expect(alreadyDefault.servers).toEqual(["https://my.blossom.example"]);
+
+    const local = addCustomBlossomServer(first.servers, "http://localhost:3000/blossom/");
+    expect(local.added).toBe("http://localhost:3000/blossom");
+    expect(local.servers).toEqual([
+      "https://my.blossom.example",
+      "http://localhost:3000/blossom",
+    ]);
+
+    expect(addCustomBlossomServer([], "").error).toBeTruthy();
+    expect(addCustomBlossomServer([], "wss://relay.example").error).toBeTruthy();
+    expect(addCustomBlossomServer([], "primal").error).toBeTruthy();
+
+    expect(
+      removeCustomBlossomServer(local.servers, "https://MY.BLOSSOM.EXAMPLE/"),
+    ).toEqual(["http://localhost:3000/blossom"]);
+  });
+
+  it("persists custom servers per pubkey and tolerates broken storage", () => {
+    const backing = new Map<string, string>();
+    const storage = {
+      getItem: (key: string) => backing.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        backing.set(key, value);
+      },
+    };
+
+    const saved = saveCustomBlossomServers(
+      pubkey,
+      ["custom.example/", "https://CUSTOM.EXAMPLE", "wss://bad"],
+      storage,
+    );
+    expect(saved).toEqual(["https://custom.example"]);
+    expect(loadCustomBlossomServers(pubkey, storage)).toEqual(["https://custom.example"]);
+    expect(loadCustomBlossomServers("other-pubkey", storage)).toEqual([]);
+
+    backing.set(customServersStorageKey(pubkey), "{not-json");
+    expect(loadCustomBlossomServers(pubkey, storage)).toEqual([]);
+
+    const throwingStorage = {
+      getItem: () => {
+        throw new Error("denied");
+      },
+      setItem: () => {
+        throw new Error("quota");
+      },
+    };
+    let saveErrors = 0;
+    expect(loadCustomBlossomServers(pubkey, throwingStorage)).toEqual([]);
+    expect(
+      saveCustomBlossomServers(pubkey, ["https://a.example"], throwingStorage, () => {
+        saveErrors += 1;
+      }),
+    ).toEqual(["https://a.example"]);
+    expect(saveErrors).toBe(1);
   });
 });
 
@@ -817,6 +901,41 @@ describe("scanBlossom", () => {
     expect(scan.missing).toEqual([]);
     expect(scan.referenceEventCount).toBe(0);
     expect(calls).toHaveLength(1);
+  });
+
+  it("includes custom servers in the scan and preserves them when post-referenced hosts join", async () => {
+    const custom = "https://custom.blossom.example";
+    const { calls, fetch } = recordingFetch(({ url }) => {
+      if (url.startsWith(`${custom}/list/`)) {
+        return jsonResponse(200, [
+          { url: `${custom}/${HASH_A}.png`, sha256: HASH_A, size: 42, type: "image/png", uploaded: 2 },
+        ]);
+      }
+      if (url.startsWith(`${mine}/list/`)) return jsonResponse(200, []);
+      if (url.startsWith(`${SERVER}/list/`)) return jsonResponse(200, []);
+      if (url.startsWith(`${cdn}/list/`)) return new Response("", { status: 404 });
+      throw new Error(`unexpected request ${url}`);
+    });
+
+    const scan = await scanBlossom({
+      pubkey,
+      signer,
+      query,
+      request: { fetch },
+      defaultServers: [SERVER],
+      customServers: [`${custom}/`],
+    });
+
+    expect(scan.servers).toEqual([
+      { server: mine, origins: ["list", "referenced"] },
+      { server: custom, origins: ["custom"] },
+      { server: SERVER, origins: ["mutable"] },
+      { server: cdn, origins: ["referenced"] },
+    ]);
+    expect(scan.outcomes.get(custom)?.status).toBe("ok");
+    expect(scan.items.map((item) => item.hash)).toEqual([HASH_A]);
+    expect(scan.items[0].copies[0].server).toBe(custom);
+    expect(calls).toHaveLength(4);
   });
 });
 

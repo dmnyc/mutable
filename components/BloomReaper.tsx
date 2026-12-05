@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import Link from "next/link";
 import type { Filter } from "nostr-tools";
 import {
@@ -10,9 +10,11 @@ import {
   Check,
   Flower2,
   ImageOff,
+  Plus,
   RefreshCw,
   Server,
   Trash2,
+  X,
 } from "lucide-react";
 import { useAuth } from "@/hooks/useAuth";
 import { useStore } from "@/lib/store";
@@ -32,7 +34,16 @@ import {
   type BlobDescriptor,
   type BlobPresence,
 } from "@/lib/blossom/client";
-import type { BlossomServerEntry, BlossomServerOrigin } from "@/lib/blossom/servers";
+import {
+  MUTABLE_BLOSSOM_SERVERS,
+  addCustomBlossomServer,
+  customServersStorageKey,
+  loadCustomBlossomServers,
+  removeCustomBlossomServer,
+  saveCustomBlossomServers,
+  type BlossomServerEntry,
+  type BlossomServerOrigin,
+} from "@/lib/blossom/servers";
 import type { ReferenceIndex } from "@/lib/blossom/references";
 import {
   findMissingBlobs,
@@ -43,7 +54,6 @@ import {
   type MissingBlob,
 } from "@/lib/blossom/inventory";
 import { BlossomSigningError, scanBlossom, type BlossomScan, type ReferenceProgress } from "@/lib/blossom/scan";
-import { MUTABLE_BLOSSOM_SERVERS } from "@/lib/blossom/servers";
 import PageHeader from "@/components/system/PageHeader";
 import Panel, { PanelHeader } from "@/components/system/Panel";
 import Button from "@/components/system/Button";
@@ -83,7 +93,8 @@ const MISSING_PAGE_SIZE = 50;
 
 const originLabels: Record<BlossomServerOrigin, string> = {
   list: "your list",
-  mutable: "mutable",
+  custom: "custom",
+  mutable: "default",
   referenced: "in your posts",
 };
 
@@ -164,7 +175,62 @@ export default function BloomReaper() {
     undefined,
   );
   const [referenceProgress, setReferenceProgress] = useState<ReferenceProgress | null>(null);
+  const [customServers, setCustomServers] = useState<string[]>(() =>
+    session?.pubkey ? loadCustomBlossomServers(session.pubkey) : [],
+  );
+  const [customServerInput, setCustomServerInput] = useState("");
+  const [customServerError, setCustomServerError] = useState<string | null>(null);
+  const [customServerStorageWarning, setCustomServerStorageWarning] = useState(false);
   const listingsRef = useRef(new Map<string, BlobDescriptor[]>());
+
+  useEffect(() => {
+    if (!session?.pubkey) {
+      setCustomServers([]);
+      return;
+    }
+    const pubkey = session.pubkey;
+    setCustomServers(loadCustomBlossomServers(pubkey));
+    setCustomServerError(null);
+    setCustomServerStorageWarning(false);
+
+    const key = customServersStorageKey(pubkey);
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === null || event.key === key) {
+        setCustomServers(loadCustomBlossomServers(pubkey));
+      }
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, [session?.pubkey]);
+
+  const persistCustomServers = (next: string[]) => {
+    if (!session?.pubkey) return;
+    let failed = false;
+    saveCustomBlossomServers(session.pubkey, next, undefined, () => {
+      failed = true;
+    });
+    setCustomServerStorageWarning(failed);
+  };
+
+  const handleAddCustomServer = (event: FormEvent) => {
+    event.preventDefault();
+    const result = addCustomBlossomServer(customServers, customServerInput);
+    if (result.error) {
+      setCustomServerError(result.error);
+      return;
+    }
+    setCustomServers(result.servers);
+    persistCustomServers(result.servers);
+    setCustomServerInput("");
+    setCustomServerError(null);
+  };
+
+  const handleRemoveCustomServer = (server: string) => {
+    const next = removeCustomBlossomServer(customServers, server);
+    setCustomServers(next);
+    persistCustomServers(next);
+    setCustomServerError(null);
+  };
 
   // Session relays plus the wide discovery set: this one query feeds the
   // server list (kind 10063) and every reference match in the gallery, so
@@ -228,7 +294,7 @@ export default function BloomReaper() {
     let scanResult: BlossomScan;
     try {
       scanResult = await scanBlossom(
-        { pubkey, signer, query },
+        { pubkey, signer, query, customServers },
         {
           onSigned: () => setPhase("scanning"),
           onServers: (entries) =>
@@ -290,7 +356,7 @@ export default function BloomReaper() {
         setMissingPresence({ ...presence });
       },
     );
-  }, [session, signer, relays]);
+  }, [session, signer, relays, customServers]);
 
   const handleReaped = (results: ReapResult[]) => {
     const gone = results.filter(
@@ -435,6 +501,9 @@ export default function BloomReaper() {
   }, [liveItems, hiddenItems, filter]);
 
   const shown = visible.slice(0, visibleCount);
+  const hasUnscannedCustom =
+    phase === "done" &&
+    customServers.some((server) => !servers.some((row) => row.server === server));
 
   return (
     <div className="space-y-6">
@@ -470,12 +539,12 @@ export default function BloomReaper() {
           <div className="hidden sm:block space-y-4">
             <p className="text-sm text-mid max-w-3xl">
               Some Blossom servers keep a list of what each key uploaded. Bloom
-              Reaper gathers your servers — your kind 10063 list,
-              Mutable&apos;s defaults, and hosts from your recent posts — asks
-              each for everything under your key, and checks your latest posts
-              to see which files are still linked and which links point at
-              nothing. Servers that don&apos;t track uploads just show as
-              unavailable.
+              Reaper gathers your servers — your kind 10063 list, any custom
+              servers you add below, built-in defaults (including Primal), and
+              hosts from your recent posts — asks each for everything under your
+              key, and checks your latest posts to see which files are still
+              linked and which links point at nothing. Servers that don&apos;t
+              track uploads just show as unavailable.
             </p>
             <p className="text-sm text-mid max-w-3xl">
               One signature lists them; servers only show a key its own uploads.
@@ -600,6 +669,140 @@ export default function BloomReaper() {
         </Panel>
       ) : null}
 
+      {!scanning ? (
+        <Panel>
+          <PanelHeader
+            title="Blossom servers"
+            note={
+              customServers.length === 0
+                ? `${MUTABLE_BLOSSOM_SERVERS.length} defaults`
+                : `${MUTABLE_BLOSSOM_SERVERS.length} defaults · ${customServers.length} custom`
+            }
+            actions={
+              hasUnscannedCustom ? (
+                <Button size="sm" variant="secondary" onClick={scan} disabled={!signerReady}>
+                  <RefreshCw size={13} />
+                  Rescan
+                </Button>
+              ) : null
+            }
+          />
+          <div className="p-5 space-y-4">
+            <div className="space-y-2">
+              <div className="text-xs font-semibold uppercase tracking-wide text-mut">
+                Checked by default
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {MUTABLE_BLOSSOM_SERVERS.map((server) => (
+                  <span
+                    key={server}
+                    title={server}
+                    className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-inset border border-line-2 text-xs font-mono font-medium text-hi"
+                  >
+                    <Server size={12} className="text-mut flex-none" />
+                    {serverHost(server)}
+                  </span>
+                ))}
+              </div>
+            </div>
+
+            <div className="pt-4 border-t border-line space-y-3">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <div className="text-xs font-semibold uppercase tracking-wide text-mut">
+                  Custom servers
+                </div>
+                <span className="text-xs text-mut">
+                  {customServers.length === 0
+                    ? "saved in this browser"
+                    : `${customServers.length} saved in this browser`}
+                </span>
+              </div>
+              <form onSubmit={handleAddCustomServer} className="flex flex-wrap sm:flex-nowrap gap-2">
+                <input
+                  type="text"
+                  inputMode="url"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  value={customServerInput}
+                  onChange={(event) => {
+                    setCustomServerInput(event.target.value);
+                    if (customServerError) setCustomServerError(null);
+                  }}
+                  placeholder="https://blossom.example.com"
+                  aria-label="Custom Blossom server URL"
+                  className="flex-1 min-w-[200px] px-3 py-2 rounded-lg bg-inset border border-line-2 text-sm text-hi placeholder:text-mut focus:outline-none focus:border-line-strong"
+                />
+                <Button type="submit" variant="secondary" size="sm" disabled={!customServerInput.trim()}>
+                  <Plus size={14} />
+                  Add server
+                </Button>
+              </form>
+              {customServerError ? (
+                <p className="text-xs text-red-600 dark:text-red-400 flex items-center gap-1.5">
+                  <AlertTriangle size={13} className="flex-none" />
+                  {customServerError}
+                </p>
+              ) : null}
+              {customServerStorageWarning ? (
+                <p className="text-xs text-amber-600 dark:text-amber-400 flex items-center gap-1.5">
+                  <AlertTriangle size={13} className="flex-none" />
+                  Couldn&apos;t save to browser storage — this list will only last for this session.
+                </p>
+              ) : null}
+              {customServers.length > 0 ? (
+                <ul className="divide-y divide-line rounded-lg border border-line bg-inset/40 overflow-hidden">
+                  {customServers.map((server) => {
+                    const scannedRow =
+                      phase === "done"
+                        ? servers.find((row) => row.server === server)
+                        : undefined;
+                    const statusText =
+                      phase !== "done"
+                        ? null
+                        : !scannedRow
+                          ? "rescan to check"
+                          : scannedRow.status === "ok"
+                            ? `${scannedRow.count ?? 0} blob${scannedRow.count === 1 ? "" : "s"}`
+                            : statusLabels[scannedRow.status];
+                    return (
+                      <li
+                        key={server}
+                        className="flex items-center gap-2 px-3 py-2 text-sm"
+                      >
+                        <Server size={13} className="text-mut flex-none" />
+                        <span className="font-mono text-mid truncate" title={server}>
+                          {serverHost(server)}
+                        </span>
+                        {statusText ? (
+                          <span
+                            className="ml-auto text-xs text-mut whitespace-nowrap"
+                            title={scannedRow?.message}
+                          >
+                            {statusText}
+                          </span>
+                        ) : (
+                          <span className="ml-auto" />
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveCustomServer(server)}
+                          className="p-1 rounded text-mut hover:text-hi hover:bg-black/5 dark:hover:bg-white/10 transition-colors"
+                          aria-label={`Remove ${serverHost(server)}`}
+                          title="Remove custom server"
+                        >
+                          <X size={14} />
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              ) : null}
+            </div>
+          </div>
+        </Panel>
+      ) : null}
+
       {scanning && items.length === 0 ? (
         <Panel>
           <PanelHeader
@@ -660,7 +863,7 @@ export default function BloomReaper() {
                   <p>
                     {servers.length === 0
                       ? "No server answered the listing request, so this may be a server problem rather than an empty account."
-                      : "No server came back with files under your key. Either you haven't uploaded with this key, your uploads went to a server that isn't in your list and isn't linked from your recent posts, or you've reaped everything."}
+                      : "No server came back with files under your key. Either you haven't uploaded with this key, your uploads went to a server that isn't in your list, custom servers, or recent posts, or you've reaped everything."}
                   </p>
                 </div>
               ) : (
@@ -974,7 +1177,7 @@ export default function BloomReaper() {
           targets={
             servers.some((row) => row.status === "ok")
               ? servers.filter((row) => row.status === "ok").map((row) => row.server)
-              : Array.from(MUTABLE_BLOSSOM_SERVERS)
+              : Array.from(new Set([...customServers, ...MUTABLE_BLOSSOM_SERVERS]))
           }
           pubkey={session.pubkey}
           signer={signer}
