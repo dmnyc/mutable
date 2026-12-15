@@ -389,7 +389,7 @@ export default function Dossier() {
     if (muters !== null) {
       const score = getMuteScore(muters);
       network.push(
-        `🔇 Muted by ${muters} public lists (${score.emoji} ${score.label}${
+        `🔇 Muted by ${muters} public list${muters === 1 ? "" : "s"} (${score.emoji} ${score.label}${
           noteCount
             ? `, ${formatPerThousand(getMuteRatioSignal(muters, noteCount).perThousand)}/1k notes`
             : ""
@@ -403,7 +403,7 @@ export default function Dossier() {
     }
     if (deletions) {
       network.push(
-        `🗑️ ${deletions.deletions} deletion request${deletions.deletions === 1 ? "" : "s"} published (${deletions.targets} targets)`,
+        `🗑️ ${deletions.deletions} deletion request${deletions.deletions === 1 ? "" : "s"} published (${deletions.targets} target${deletions.targets === 1 ? "" : "s"})`,
       );
     }
     const identity: string[] = [];
@@ -417,12 +417,12 @@ export default function Dossier() {
     if (btc) {
       const used = btc.addresses.some((a) => a.txCount > 0);
       identity.push(
-        `⛓️ On-chain: ${btc.totalSats.toLocaleString("en-US")} sats at the key-derived address${used ? " (address has history)" : " (never used)"}`,
+        `⛓️ On-chain: ${btc.totalSats.toLocaleString("en-US")} sat${btc.totalSats === 1 ? "" : "s"} at the key-derived address${used ? " (address has history)" : " (never used)"}`,
       );
     }
     if (dms) {
       identity.push(
-        `💬 Legacy DMs: ${dms.sent} sent to ${dms.recipients} people, ${dms.received} received from ${dms.senders}`,
+        `💬 Legacy DMs: ${dms.sent} sent to ${dms.recipients} ${dms.recipients === 1 ? "person" : "people"}, ${dms.received} received from ${dms.senders}`,
       );
     }
     if (footprint) {
