@@ -37,21 +37,81 @@ export function formatFirstNoteTimestamp(createdAt: number): string {
   return `${MONTHS[d.getUTCMonth()]} ${d.getUTCDate()}, ${d.getUTCFullYear()}, ${hour12}:${minutes} ${meridiem} UTC`;
 }
 
+export function formatOrdinal(n: number): string {
+  const mod100 = n % 100;
+  if (mod100 >= 11 && mod100 <= 13) return `${n}th`;
+  switch (n % 10) {
+    case 1:
+      return `${n}st`;
+    case 2:
+      return `${n}nd`;
+    case 3:
+      return `${n}rd`;
+    default:
+      return `${n}th`;
+  }
+}
+
+function isLeapYear(year: number): boolean {
+  return (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+}
+
+/**
+ * If `now` falls on the anniversary of `createdAt` (using local calendar dates
+ * to match the user's clock and Dossier's date display), returns the number of
+ * completed years (>= 1); otherwise null. Leap-day notes (Feb 29) celebrate on
+ * Feb 28 in non-leap years.
+ */
+export function getNostrversaryYears(
+  createdAt: number,
+  now: Date = new Date(),
+): number | null {
+  const origin = new Date(createdAt * 1000);
+  const years = now.getFullYear() - origin.getFullYear();
+  if (years < 1) return null;
+
+  const originMonth = origin.getMonth();
+  const originDay = origin.getDate();
+  const nowMonth = now.getMonth();
+  const nowDay = now.getDate();
+
+  if (originMonth === 1 && originDay === 29 && !isLeapYear(now.getFullYear())) {
+    return nowMonth === 1 && nowDay === 28 ? years : null;
+  }
+
+  return originMonth === nowMonth && originDay === nowDay ? years : null;
+}
+
+export function formatNostrversaryLine(years: number): string {
+  return `🎉 Today is my ${formatOrdinal(years)} #Nostrversary!`;
+}
+
 export interface FirstNoteRef {
   id: string;
   pubkey: string;
   created_at: number;
 }
 
+export interface FirstNoteShare {
+  content: string;
+  tags: string[][];
+  nevent: string;
+  anniversaryYears: number | null;
+}
+
 /**
  * Build the kind-1 content and tags for reposting a first note.
  * `relays` are hints written into the nevent and the `q` tag so clients know
- * where to fetch the quoted note from.
+ * where to fetch the quoted note from. When `now` lands on the note's
+ * anniversary, adds an anniversary line and `#Nostrversary` tag.
  */
 export function buildFirstNoteShare(
   note: FirstNoteRef,
-  { relays = [] }: { relays?: string[] } = {},
-): { content: string; tags: string[][]; nevent: string } {
+  {
+    relays = [],
+    now = new Date(),
+  }: { relays?: string[]; now?: Date } = {},
+): FirstNoteShare {
   const hints = relays.slice(0, 3);
   const nevent = nip19.neventEncode({
     id: note.id,
@@ -60,10 +120,18 @@ export function buildFirstNoteShare(
     kind: 1,
   });
 
+  const anniversaryYears = getNostrversaryYears(note.created_at, now);
+  const details = anniversaryYears
+    ? [
+        formatNostrversaryLine(anniversaryYears),
+        `🐣 ${formatFirstNoteTimestamp(note.created_at)}`,
+      ]
+    : [`🐣 ${formatFirstNoteTimestamp(note.created_at)}`];
+
   const content = [
     FIRST_NOTE_CAPTION,
     "",
-    `🐣 ${formatFirstNoteTimestamp(note.created_at)}`,
+    ...details,
     "",
     `nostr:${nevent}`,
   ].join("\n");
@@ -73,8 +141,9 @@ export function buildFirstNoteShare(
     ["p", note.pubkey],
     ["t", "MyFirstNote"],
     ["t", "Mutable"],
+    ...(anniversaryYears ? [["t", "Nostrversary"]] : []),
     ["client", "Mutable"],
   ];
 
-  return { content, tags, nevent };
+  return { content, tags, nevent, anniversaryYears };
 }

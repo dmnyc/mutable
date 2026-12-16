@@ -64,7 +64,7 @@ import { useAuth } from "@/hooks/useAuth";
 import { getDisplayName } from "@/lib/utils/format";
 import { copyToClipboard } from "@/lib/utils/clipboard";
 import { getPostedNoteLink, getPostedNevent } from "@/lib/utils/links";
-import { buildFirstNoteShare } from "@/lib/firstNoteShare";
+import { buildFirstNoteShare, formatOrdinal } from "@/lib/firstNoteShare";
 import {
   isDirectLookup,
   noUserFoundMessage,
@@ -99,6 +99,7 @@ export default function Dossier() {
   const [shareStep, setShareStep] = useState<"edit" | "review">("edit");
   // Repost of the subject's own first note, signed-in only.
   const [firstNoteOpen, setFirstNoteOpen] = useState(false);
+  const [firstNoteOpenedAt, setFirstNoteOpenedAt] = useState<Date | null>(null);
   const [firstNotePublishing, setFirstNotePublishing] = useState(false);
   const [firstNoteError, setFirstNoteError] = useState<string | null>(null);
   const [firstNotePostedLink, setFirstNotePostedLink] = useState<
@@ -512,6 +513,7 @@ export default function Dossier() {
     session && hexPubkey && age?.firstNote && session.pubkey === hexPubkey,
   );
 
+  const firstNoteNow = firstNoteOpenedAt ?? new Date();
   const firstNoteShare =
     canRepostFirstNote && age?.firstNote
       ? buildFirstNoteShare(age.firstNote, {
@@ -519,12 +521,14 @@ export default function Dossier() {
             ...(session?.relays ?? []).slice(0, 2),
             BRAINSTORM_SEARCH_RELAY,
           ],
+          now: firstNoteNow,
         })
       : null;
 
   const openFirstNoteShare = () => {
     setFirstNoteError(null);
     setFirstNotePostedLink(null);
+    setFirstNoteOpenedAt(new Date());
     setFirstNoteOpen(true);
   };
 
@@ -549,6 +553,7 @@ export default function Dossier() {
               ...session.relays.filter((r) => holders.includes(r)),
               BRAINSTORM_SEARCH_RELAY,
             ],
+            now: firstNoteNow,
           });
         }
       }
@@ -914,14 +919,21 @@ export default function Dossier() {
                             {firstNote.content || "(empty note)"}
                           </a>
                           {canRepostFirstNote && (
-                            <button
-                              type="button"
-                              onClick={openFirstNoteShare}
-                              className="mt-3 inline-flex items-center gap-1.5 px-3 py-1.5 bg-inset border border-line-2 text-mid hover:text-hi hover:border-line-strong rounded-[10px] text-xs font-semibold transition-colors"
-                            >
-                              <Repeat2 size={13} />
-                              Repost as #MyFirstNote
-                            </button>
+                            <div className="mt-3 flex flex-wrap items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={openFirstNoteShare}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-inset border border-line-2 text-mid hover:text-hi hover:border-line-strong rounded-[10px] text-xs font-semibold transition-colors whitespace-nowrap"
+                              >
+                                <Repeat2 size={13} />
+                                Repost as #MyFirstNote
+                              </button>
+                              {firstNoteShare?.anniversaryYears && (
+                                <span className="inline-flex items-center px-2.5 py-1 rounded-full bg-purple-500/15 text-xs font-semibold text-purple-600 dark:text-purple-400 whitespace-nowrap">
+                                  🎉 {formatOrdinal(firstNoteShare.anniversaryYears)} #Nostrversary
+                                </span>
+                              )}
+                            </div>
                           )}
                         </div>
                       );
@@ -1388,7 +1400,9 @@ export default function Dossier() {
                     Note published
                   </h3>
                   <p className="text-sm text-mid mt-1.5">
-                    Your first note is live again as #MyFirstNote.
+                    {firstNoteShare.anniversaryYears
+                      ? `Your first note is live again for your ${formatOrdinal(firstNoteShare.anniversaryYears)} #Nostrversary.`
+                      : "Your first note is live again as #MyFirstNote."}
                   </p>
                   <div className="mt-6 grid gap-2.5">
                     <a
