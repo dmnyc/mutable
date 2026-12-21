@@ -115,7 +115,7 @@ function verdictDetail(result: ZombieCheckResult): string {
     case "burned":
       return "This account has been marked as deleted.";
     case "infected":
-      return `Quiet for ${gone}. Has anyone done a wellness visit lately?`;
+      return `Quiet for ${gone}. Has anyone done a welfare check lately?`;
     case "active":
       return gone
         ? `Active — last seen ${gone} ago.`
