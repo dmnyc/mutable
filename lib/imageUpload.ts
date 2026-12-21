@@ -316,12 +316,30 @@ export function canvasToBlob(
 // Cache for profile pictures fetched through the image proxy as data URLs.
 const imageCache = new Map<string, string>();
 
+async function blobToDataUrl(blob: Blob): Promise<string> {
+  if (typeof FileReader !== "undefined") {
+    return await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onloadend = () => resolve(reader.result as string);
+      reader.onerror = reject;
+      reader.readAsDataURL(blob);
+    });
+  }
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  let binary = "";
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return `data:${blob.type};base64,${btoa(binary)}`;
+}
+
 /**
- * Fetch a remote image through a CORS-permissive proxy and return it as a
- * data URL. html2canvas re-fetches every image itself and can't read pixels
- * back from a cross-origin image without CORS headers — a tainted canvas
- * would fail later at toBlob with no useful error. Ported from Plebs vs.
- * Zombies' imageUpload service for the shared-card captures.
+ * Fetch a remote image through a CORS-permissive proxy (with a direct CORS
+ * fetch fallback) and return it as a data URL. html2canvas re-fetches every
+ * image itself and can't read pixels back from a cross-origin image without
+ * CORS headers — a tainted canvas would fail later at toBlob with no useful
+ * error. Ported from Plebs vs. Zombies' imageUpload service for the
+ * shared-card captures.
  */
 export async function loadImageAsBase64(
   url: string,
@@ -333,25 +351,23 @@ export async function loadImageAsBase64(
     return imageCache.get(url) ?? null;
   }
 
-  const proxies = [
+  const candidates = [
     `https://wsrv.nl/?url=${encodeURIComponent(url)}&w=128&h=128&fit=cover&a=attention`,
     `https://images.weserv.nl/?url=${encodeURIComponent(url)}&w=128&h=128`,
     `https://wsrv.nl/?url=${encodeURIComponent(url)}&w=256&h=256`,
+    // Direct fetch last — hosts like Imgur rate-limit wsrv.nl with 429 while
+    // serving Access-Control-Allow-Origin: * directly to browsers.
+    url,
   ];
 
-  for (const proxyUrl of proxies) {
+  for (const candidateUrl of candidates) {
     try {
-      const response = await fetch(proxyUrl);
+      const response = await fetch(candidateUrl);
       if (!response.ok) continue;
       const blob = await response.blob();
       if (!blob.type.startsWith("image/")) continue;
 
-      const base64 = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onloadend = () => resolve(reader.result as string);
-        reader.onerror = reject;
-        reader.readAsDataURL(blob);
-      });
+      const base64 = await blobToDataUrl(blob);
 
       imageCache.set(url, base64);
       return base64;

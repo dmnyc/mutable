@@ -1,8 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   buildZombieShareNote,
   ZOMBIE_CHECK_SHARE_URL,
 } from "@/lib/zombieShare";
+import { loadImageAsBase64 } from "@/lib/imageUpload";
 
 const base = {
   pubkey: "a".repeat(64),
@@ -75,5 +76,47 @@ describe("buildZombieShareNote", () => {
     expect(tags).toContainEqual(["t", "ZombieCheck"]);
     expect(tags).toContainEqual(["t", "Mutable"]);
     expect(tags).toContainEqual(["client", "Mutable"]);
+  });
+});
+
+describe("loadImageAsBase64", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("falls back to a direct fetch when image proxies fail (e.g. Imgur 429)", async () => {
+    const targetUrl = "https://i.imgur.com/ziUXMu9.jpg";
+    const seen: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string | URL) => {
+        const url = String(input);
+        seen.push(url);
+        if (url === targetUrl) {
+          return new Response(new Uint8Array([0xff, 0xd8, 0xff]), {
+            status: 200,
+            headers: { "Content-Type": "image/jpeg" },
+          });
+        }
+        return new Response(
+          JSON.stringify({ status: "error", code: 404, message: "429" }),
+          { status: 404, headers: { "Content-Type": "application/json" } },
+        );
+      }),
+    );
+
+    const dataUrl = await loadImageAsBase64(targetUrl, true);
+    expect(dataUrl).toBe("data:image/jpeg;base64,/9j/");
+    expect(seen).toHaveLength(4);
+    expect(seen[3]).toBe(targetUrl);
+  });
+
+  it("returns null when proxies and direct fetch all fail", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response("", { status: 404 })),
+    );
+
+    expect(await loadImageAsBase64("https://dead.example/pic.png", true)).toBeNull();
   });
 });
