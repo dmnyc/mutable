@@ -1,18 +1,44 @@
-import { redirect } from "next/navigation";
+import type { Metadata } from "next";
+import { Suspense } from "react";
+import { Loader2 } from "lucide-react";
+import ZombieCheck from "@/components/ZombieCheck";
 
-// Plebs vs. Zombies spells the route /zombiecheck — keep that spelling
-// working as a fallback by redirecting to /zombie-check with the query
-// (e.g. ?npub=…) intact.
-export default async function ZombieCheckAliasPage({
-  searchParams,
-}: {
-  searchParams: Promise<Record<string, string | string[] | undefined>>;
-}) {
-  const params = await searchParams;
-  const qs = new URLSearchParams();
-  for (const [key, value] of Object.entries(params)) {
-    if (typeof value === "string") qs.set(key, value);
-  }
-  const query = qs.toString();
-  redirect(`/zombie-check${query ? `?${query}` : ""}`);
+export const metadata: Metadata = {
+  title: "Zombie Check by Mutable: Is that Nostr user a zombie?",
+  description:
+    "Check whether any Nostr user is a zombie and see how long they've been gone. A deep relay scan plus deletion-request history, no sign-in required.",
+  openGraph: {
+    title: "Zombie Check by Mutable: Is that Nostr user a zombie?",
+    description:
+      "Check whether any Nostr user is a zombie and see how long they've been gone. A deep relay scan plus deletion-request history, no sign-in required.",
+    images: [
+      {
+        url: "/zombie_check_social_card.png",
+        width: 1200,
+        height: 630,
+        alt: "Zombie Check by Mutable and Plebs vs. Zombies",
+      },
+    ],
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: "Zombie Check by Mutable: Is that Nostr user a zombie?",
+    description:
+      "Check whether any Nostr user is a zombie and see how long they've been gone. A deep relay scan plus deletion-request history, no sign-in required.",
+    images: ["/zombie_check_social_card.png"],
+  },
+};
+
+export default function ZombieCheckPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="min-h-screen flex items-center justify-center">
+          <Loader2 className="w-8 h-8 text-green-600 animate-spin" />
+        </div>
+      }
+    >
+      <ZombieCheck />
+    </Suspense>
+  );
 }

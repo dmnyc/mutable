@@ -78,7 +78,7 @@ export default function ToolDirectory({
         text="Every public record, in one report."
       />
       <DirectoryCard
-        {...lookup("/zombie-check")}
+        {...lookup("/zombiecheck")}
         chip={
           <ChipTone tone="green">
             <ZombieHand size={18} />

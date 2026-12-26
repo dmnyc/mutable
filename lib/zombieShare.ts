@@ -3,7 +3,7 @@
 // verdict and the Blossom URL of the rendered card image. Ported from Plebs
 // vs. Zombies' lib/sharing/noteText.js.
 
-export const ZOMBIE_CHECK_SHARE_URL = "https://mutable.top/zombie-check";
+export const ZOMBIE_CHECK_SHARE_URL = "https://mutable.top/zombiecheck";
 
 export interface ZombieShareResult {
   pubkey: string;
