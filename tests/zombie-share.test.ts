@@ -47,6 +47,7 @@ describe("buildZombieShareNote", () => {
     expect(content).toContain("⚰️ Fresh Zombie");
     expect(content).toContain("Gone for 4 months.");
     expect(content).toContain("✅ No deletion request found.");
+    expect(ZOMBIE_CHECK_SHARE_URL).toBe("https://mutable.top/zombiecheck");
     expect(content).toContain(
       `🧟 Run your own zombie check: ${ZOMBIE_CHECK_SHARE_URL}`,
     );

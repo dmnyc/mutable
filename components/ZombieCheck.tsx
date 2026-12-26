@@ -14,6 +14,7 @@ import { useAuth } from "@/hooks/useAuth";
 import { useStore } from "@/lib/store";
 import {
   checkZombie,
+  extractRelayHints,
   formatGone,
   ZombieCheckResult,
 } from "@/lib/zombieCheck";
@@ -138,7 +139,7 @@ function goneText(sinceTs: number): string {
 function deletionLineText(result: ZombieCheckResult): string {
   const text =
     result.deletion.state === "current" && result.deletion.markedAt
-      ? `This profile is currently flagged as deleted (marked deleted ${goneText(result.deletion.markedAt)}).`
+      ? `This profile is currently flagged as deleted (marked deleted ${goneText(result.deletion.markedAt)} ago).`
       : DELETION_LINES[result.deletion.state].text;
   return `${DELETION_LINES[result.deletion.state].icon} ${text}`;
 }
@@ -283,9 +284,14 @@ export default function ZombieCheck({ initialQuery }: { initialQuery?: string })
         target = profiles[0].pubkey;
       }
 
-      const res = await checkZombie(target, (s) => {
-        if (runId === runIdRef.current) setStage(s);
-      });
+      const relayHints = extractRelayHints(query);
+      const res = await checkZombie(
+        target,
+        (s) => {
+          if (runId === runIdRef.current) setStage(s);
+        },
+        { relayHints },
+      );
       if (runId !== runIdRef.current) return;
       setResult(res);
     } catch (e) {
@@ -302,7 +308,7 @@ export default function ZombieCheck({ initialQuery }: { initialQuery?: string })
     }
   };
 
-  // Deep link: /zombie-check?npub=… pre-fills and auto-runs the check, so a
+  // Deep link: /zombiecheck?npub=… pre-fills and auto-runs the check, so a
   // shared link replays the check live.
   const hasAutoRun = useRef(false);
   useEffect(() => {
@@ -351,7 +357,7 @@ export default function ZombieCheck({ initialQuery }: { initialQuery?: string })
     const result = resultRef.current;
     if (!result) return;
     const ok = await copyToClipboard(
-      `https://mutable.top/zombie-check?npub=${result.npub}`,
+      `https://mutable.top/zombiecheck?npub=${result.npub}`,
     );
     if (ok) {
       setCopiedDirectLink(true);
@@ -492,7 +498,7 @@ export default function ZombieCheck({ initialQuery }: { initialQuery?: string })
     if (uploadedImageUrlRef.current) return uploadedImageUrlRef.current;
     const blob = await getShareBlob();
     const result = resultRef.current;
-    const filename = `zombie-check-${(result?.npub || "result").slice(0, 20)}.png`;
+    const filename = `zombiecheck-${(result?.npub || "result").slice(0, 20)}.png`;
     // Sign the BUD-01 upload auth with the user's identity when one is
     // ready; otherwise upload anonymously with a throwaway key — either
     // way the visitor is prompted at most once.
@@ -585,7 +591,7 @@ export default function ZombieCheck({ initialQuery }: { initialQuery?: string })
       const blob = await captureResultCard();
       const url = URL.createObjectURL(blob);
       const link = document.createElement("a");
-      link.download = `zombie-check-${(result.npub || "result").slice(0, 20)}.png`;
+      link.download = `zombiecheck-${(result.npub || "result").slice(0, 20)}.png`;
       link.href = url;
       link.click();
       URL.revokeObjectURL(url);
@@ -944,7 +950,7 @@ export default function ZombieCheck({ initialQuery }: { initialQuery?: string })
               route auto-runs it on load) */}
           <div className="flex items-center gap-2">
             <input
-              value={`https://mutable.top/zombie-check?npub=${result.npub}`}
+              value={`https://mutable.top/zombiecheck?npub=${result.npub}`}
               readOnly
               onFocus={(e) => e.target.select()}
               className="flex-1 min-w-0 px-3 py-2 bg-inset border border-line-strong rounded-[10px] text-mid text-xs font-mono"
@@ -1010,7 +1016,7 @@ export default function ZombieCheck({ initialQuery }: { initialQuery?: string })
             <div ref={captureVerdictRef} className="px-7 py-3" />
             <div className="px-8 pt-6 pb-8 text-center">
               <span className="text-sm text-gray-500 font-mono">
-                mutable.top/zombie-check
+                mutable.top/zombiecheck
               </span>
             </div>
           </div>
