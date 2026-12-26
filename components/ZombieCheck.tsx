@@ -452,6 +452,8 @@ export default function ZombieCheck({ initialQuery }: { initialQuery?: string })
     // Let the avatar decode and layout settle before rasterizing.
     await new Promise((resolve) => setTimeout(resolve, 100));
     const canvas = await html2canvas(frame, {
+      width: 540,
+      height: 540,
       scale: 2,
       useCORS: true,
       backgroundColor: null,
@@ -990,13 +992,16 @@ export default function ZombieCheck({ initialQuery }: { initialQuery?: string })
             position: "absolute",
             top: -10000,
             left: -10000,
-            width: 560,
+            width: 540,
           }}
         >
           <div
             ref={captureFrameRef}
-            className="rounded-3xl overflow-hidden"
+            className="rounded-3xl overflow-hidden flex flex-col justify-between"
             style={{
+              width: 540,
+              height: 540,
+              boxSizing: "border-box",
               border: "1px solid rgba(255,255,255,0.14)",
               background:
                 "radial-gradient(600px 420px at 12% 0%, rgba(34,197,94,0.10), transparent 60%), " +
@@ -1004,17 +1009,20 @@ export default function ZombieCheck({ initialQuery }: { initialQuery?: string })
                 "linear-gradient(180deg, #14161d 0%, #0e0f14 100%)",
             }}
           >
-            <div className="flex items-center justify-center px-8 pt-6 pb-2">
+            <div className="flex items-center justify-center px-8 pt-6 pb-1">
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img
                 ref={captureWordmarkRef}
                 src="/zombie_check_wordmark.svg"
                 alt="Zombie Check"
-                className="w-[340px] max-w-full"
+                className="w-[320px] max-w-full"
               />
             </div>
-            <div ref={captureVerdictRef} className="px-7 py-3" />
-            <div className="px-8 pt-6 pb-8 text-center">
+            <div
+              ref={captureVerdictRef}
+              className="flex-1 flex flex-col justify-center px-6 py-2"
+            />
+            <div className="px-8 pt-1 pb-6 text-center">
               <span className="text-sm text-gray-500 font-mono">
                 mutable.top/zombiecheck
               </span>
