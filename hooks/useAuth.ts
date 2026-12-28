@@ -4,8 +4,7 @@ import { bytesToHex, hexToBytes } from "@noble/hashes/utils";
 import {
   hasNip07,
   getNip07Pubkey,
-  fetchMuteList,
-  parseMuteListEvent,
+  loadOwnMuteList,
   fetchProfile,
   getBestRelayList,
 } from "@/lib/nostr";
@@ -17,6 +16,7 @@ import {
 } from "@/lib/signers";
 import { nip19 } from "nostr-tools";
 import * as nip49 from "nostr-tools/nip49";
+import { ListUnconfirmedError } from "@/lib/currentList";
 import { NOSTRCONNECT_WAIT_MS } from "@/lib/signers/Nip46Signer";
 import { UserSession } from "@/types";
 
@@ -377,24 +377,14 @@ export function useAuth() {
         setMuteListLoading(true);
         setMuteListError(null);
 
-        const event = await fetchMuteList(pubkey, relays);
-
-        if (event) {
-          const parsedList = await parseMuteListEvent(event);
-          setMuteList(parsedList);
-        } else {
-          // No existing mute list, start with empty
-          setMuteList({
-            pubkeys: [],
-            words: [],
-            tags: [],
-            threads: [],
-          });
-        }
+        setMuteList(await loadOwnMuteList(pubkey, relays));
       } catch (error) {
         setMuteListError(
           error instanceof Error ? error.message : "Failed to load mute list",
         );
+        // Relays being out of reach shouldn't block signing in. The list stays
+        // as it was, and publishing checks relays again.
+        if (error instanceof ListUnconfirmedError) return;
         throw error;
       } finally {
         setMuteListLoading(false);

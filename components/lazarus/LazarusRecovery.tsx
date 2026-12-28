@@ -18,6 +18,8 @@ import {
   Upload,
   XCircle,
 } from "lucide-react";
+import { rememberList } from "@/lib/currentList";
+import { setMuteListBase } from "@/lib/muteListBase";
 import { useStore } from "@/lib/store";
 import { DEFAULT_RELAYS } from "@/lib/nostr";
 import { backupService } from "@/lib/backupService";
@@ -681,8 +683,16 @@ export default function LazarusRecovery({
   const applyRestoreLocally = useCallback(
     (signed: Event, chosenPrivate?: string[][]) => {
       const store = useStore.getState();
+      rememberList(signed);
       if (signed.kind === 10000) {
-        store.setMuteList(muteListFromTags(signed.tags, chosenPrivate ?? []));
+        const list = muteListFromTags(signed.tags, chosenPrivate ?? []);
+        store.setMuteList(list);
+        setMuteListBase({
+          pubkey: signed.pubkey,
+          eventId: signed.id,
+          list,
+          complete: !signed.content || !!chosenPrivate,
+        });
         store.setHasUnsavedChanges(false);
         store.setMuteListLastFetched(Date.now());
       } else if (signed.kind === 0) {

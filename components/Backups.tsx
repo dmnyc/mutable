@@ -444,7 +444,9 @@ export default function Backups() {
       setMuteList(relayBackup.muteList);
 
       // Publish mute list
-      await publishMuteList(relayBackup.muteList, session.relays);
+      await publishMuteList(relayBackup.muteList, session.relays, {
+        replace: true,
+      });
 
       // Publish follow list if present
       if (hasFollowList) {
@@ -751,7 +753,9 @@ export default function Backups() {
 
         // Publish immediately
         try {
-          await publishMuteList(restoredMuteList, session.relays);
+          await publishMuteList(restoredMuteList, session.relays, {
+            replace: true,
+          });
           setSuccessMessage("Backup restored and published successfully!");
           setTimeout(() => setSuccessMessage(null), 5000);
         } catch (publishError) {

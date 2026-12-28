@@ -54,7 +54,7 @@ export default function BackupRestore() {
         // Auto-publish if user is logged in
         if (session) {
           try {
-            await publishMuteList(imported, session.relays);
+            await publishMuteList(imported, session.relays, { replace: true });
             setHasUnsavedChanges(false);
             alert('Backup imported and published successfully!');
           } catch (error) {

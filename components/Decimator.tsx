@@ -22,6 +22,7 @@ import { Profile } from "@/types";
 import UserProfileModal from "./UserProfileModal";
 import DecimatorShareModal from "./DecimatorShareModal";
 import {
+  getConfirmedFollows,
   getFollowListPubkeys,
   unfollowMultipleUsers,
   fetchProfile,
@@ -281,7 +282,7 @@ export default function Decimator() {
     try {
       setProcessing(true);
       setProgress("Fetching your current follow list…");
-      currentFollows = await getFollowListPubkeys(
+      currentFollows = await getConfirmedFollows(
         session.pubkey,
         session.relays,
       );
@@ -361,7 +362,7 @@ export default function Decimator() {
       setProgress("Creating backup...");
 
       // Get current follows
-      const currentFollows = await getFollowListPubkeys(
+      const currentFollows = await getConfirmedFollows(
         session.pubkey,
         session.relays,
       );

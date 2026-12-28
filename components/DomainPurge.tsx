@@ -24,7 +24,7 @@ import {
   massMuteAndUnfollowDomain,
   hexToNpub,
   unfollowUser,
-  getFollowListPubkeys,
+  getConfirmedFollows,
 } from "@/lib/nostr";
 import { getDisplayName, getErrorMessage } from "@/lib/utils/format";
 import { copyToClipboard } from "@/lib/utils/clipboard";
@@ -131,7 +131,7 @@ export default function DomainPurge() {
     ) {
       try {
         // Create backup before unfollowing
-        const currentFollows = await getFollowListPubkeys(
+        const currentFollows = await getConfirmedFollows(
           session.pubkey,
           session.relays,
         );
@@ -220,7 +220,7 @@ export default function DomainPurge() {
       backupService.saveBackup(muteBackup);
 
       // Step 1b: Create backup of current follow list
-      const currentFollows = await getFollowListPubkeys(
+      const currentFollows = await getConfirmedFollows(
         session.pubkey,
         session.relays,
       );
