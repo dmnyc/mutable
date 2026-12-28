@@ -450,7 +450,7 @@ export async function publishClonedMutes(
     await Promise.race([publishPromise, timeoutPromise]);
     return signedEvent;
   }
-  return publishMuteList(muteList, relays);
+  return publishMuteList(muteList, relays, { replace: true });
 }
 
 export async function publishClonedPinnedNotes(

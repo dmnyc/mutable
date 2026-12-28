@@ -15,6 +15,12 @@ import {
 import { backupService } from "@/lib/backupService";
 import { FOLLOW_LIST_KIND } from "@/types";
 import {
+  nextCreatedAt,
+  queueListEdit,
+  readCurrentList,
+  rememberList,
+} from "@/lib/currentList";
+import {
   DRAFTABLE_KIND,
   PACK_RELAYS,
   FollowPack,
@@ -336,16 +342,17 @@ export interface FollowChange {
 
 async function publishFollowTags(
   tags: string[][],
-  content: string,
+  current: Event | null,
   relays: string[],
 ): Promise<void> {
   const signed = await signEvent({
     kind: FOLLOW_LIST_KIND,
     tags,
-    content,
-    created_at: Math.floor(Date.now() / 1000),
+    content: current?.content ?? "",
+    created_at: nextCreatedAt(current),
   });
   await publishToRelays(getPool(), relays, signed);
+  rememberList(signed);
 }
 
 function backupFollowList(viewer: string, current: Event, note: string) {
@@ -365,21 +372,23 @@ export async function followPubkeys(
   relays: string[],
   options: { allowNewList?: boolean; note?: string } = {},
 ): Promise<FollowChange> {
-  const current = await fetchFollowList(viewer, relays, 2);
-  if (!current && !options.allowNewList) throw new MissingFollowListError();
+  return queueListEdit(FOLLOW_LIST_KIND, viewer, async () => {
+    const current = await readCurrentList(FOLLOW_LIST_KIND, viewer, relays);
+    if (!current && !options.allowNewList) throw new MissingFollowListError();
 
-  const { tags, added } = addFollowTags(current?.tags ?? [], pubkeys);
-  if (added.length === 0) return { following: followSet(tags), changed: [] };
+    const { tags, added } = addFollowTags(current?.tags ?? [], pubkeys);
+    if (added.length === 0) return { following: followSet(tags), changed: [] };
 
-  if (current) {
-    backupFollowList(
-      viewer,
-      current,
-      options.note ?? "Auto-backup before following from Draftable",
-    );
-  }
-  await publishFollowTags(tags, current?.content ?? "", relays);
-  return { following: followSet(tags), changed: added };
+    if (current) {
+      backupFollowList(
+        viewer,
+        current,
+        options.note ?? "Auto-backup before following from Draftable",
+      );
+    }
+    await publishFollowTags(tags, current, relays);
+    return { following: followSet(tags), changed: added };
+  });
 }
 
 /** Unfollow pubkeys, with the same re-read + backup as followPubkeys. */
@@ -389,17 +398,20 @@ export async function unfollowPubkeys(
   relays: string[],
   options: { note?: string } = {},
 ): Promise<FollowChange> {
-  const current = await fetchFollowList(viewer, relays, 2);
-  if (!current) throw new MissingFollowListError();
+  return queueListEdit(FOLLOW_LIST_KIND, viewer, async () => {
+    const current = await readCurrentList(FOLLOW_LIST_KIND, viewer, relays);
+    if (!current) throw new MissingFollowListError();
 
-  const { tags, removed } = removeFollowTags(current.tags, pubkeys);
-  if (removed.length === 0) return { following: followSet(tags), changed: [] };
+    const { tags, removed } = removeFollowTags(current.tags, pubkeys);
+    if (removed.length === 0)
+      return { following: followSet(tags), changed: [] };
 
-  backupFollowList(
-    viewer,
-    current,
-    options.note ?? "Auto-backup before unfollowing from Draftable",
-  );
-  await publishFollowTags(tags, current.content, relays);
-  return { following: followSet(tags), changed: removed };
+    backupFollowList(
+      viewer,
+      current,
+      options.note ?? "Auto-backup before unfollowing from Draftable",
+    );
+    await publishFollowTags(tags, current, relays);
+    return { following: followSet(tags), changed: removed };
+  });
 }

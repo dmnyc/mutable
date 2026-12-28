@@ -33,6 +33,7 @@ import {
   getMuteScanRelayList,
   fetchMuteList,
   parseMuteListEvent,
+  getConfirmedFollows,
   getFollowListPubkeys,
 } from "@/lib/nostr";
 import { backupService } from "@/lib/backupService";
@@ -300,7 +301,7 @@ export default function Muteuals({
     ) {
       try {
         // Create backup before unfollowing
-        const currentFollows = await getFollowListPubkeys(
+        const currentFollows = await getConfirmedFollows(
           session.pubkey,
           session.relays,
         );
@@ -441,7 +442,7 @@ export default function Muteuals({
     try {
       // Step 1: Create backup of current follow list
       console.log("Creating backup of follow list before unfollowing...");
-      const currentFollows = await getFollowListPubkeys(
+      const currentFollows = await getConfirmedFollows(
         session.pubkey,
         session.relays,
       );
@@ -494,7 +495,7 @@ export default function Muteuals({
 
     try {
       setProgress("Creating backup of follow list...");
-      const currentFollows = await getFollowListPubkeys(
+      const currentFollows = await getConfirmedFollows(
         session.pubkey,
         session.relays,
       );

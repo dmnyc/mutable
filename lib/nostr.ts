@@ -28,6 +28,17 @@ import {
   DeletionEntry,
   RecoveredNote,
 } from "@/types";
+import {
+  nextCreatedAt,
+  queueListEdit,
+  readCurrentList,
+  rememberList,
+} from "./currentList";
+import {
+  getMuteListBase,
+  mergeMuteEdits,
+  setMuteListBase,
+} from "./muteListBase";
 import { useStore } from "./store";
 import { Signer } from "./signers";
 import {
@@ -406,6 +417,7 @@ export async function fetchMuteList(
 async function decryptPrivateMutes(
   encryptedContent: string,
   authorPubkey: string,
+  onFailure?: () => void,
 ): Promise<MuteList> {
   const privateMutes: MuteList = {
     pubkeys: [],
@@ -423,6 +435,7 @@ async function decryptPrivateMutes(
     const signer = useStore.getState().signer;
     if (!signer) {
       console.warn("No signer available for decryption");
+      onFailure?.();
       return privateMutes;
     }
 
@@ -444,6 +457,7 @@ async function decryptPrivateMutes(
 
     // Guard against signers returning non-string values (e.g. {} from some extensions)
     if (typeof decrypted !== "string" || !decrypted.trim()) {
+      onFailure?.();
       return privateMutes;
     }
 
@@ -452,11 +466,13 @@ async function decryptPrivateMutes(
       const parsed = JSON.parse(decrypted);
       if (!Array.isArray(parsed)) {
         console.warn("Decrypted private mutes is not an array");
+        onFailure?.();
         return privateMutes;
       }
       privateTags = parsed as string[][];
     } catch {
       console.warn("Failed to parse decrypted private mutes");
+      onFailure?.();
       return privateMutes;
     }
 
@@ -509,6 +525,7 @@ async function decryptPrivateMutes(
     }
   } catch (error) {
     console.error("Failed to decrypt private mutes:", error);
+    onFailure?.();
   }
 
   return privateMutes;
@@ -520,6 +537,7 @@ export async function parseMuteListEvent(
   event: Event,
   skipCategoryTags: boolean = false,
   categoriesToSkip: string[] = [],
+  onPrivateFailure?: () => void,
 ): Promise<MuteList> {
   const muteList: MuteList = {
     pubkeys: [],
@@ -590,6 +608,7 @@ export async function parseMuteListEvent(
       const privateMutes = await decryptPrivateMutes(
         event.content,
         event.pubkey,
+        onPrivateFailure,
       );
       muteList.pubkeys.push(...privateMutes.pubkeys);
       muteList.words.push(...privateMutes.words);
@@ -854,60 +873,156 @@ export async function rebroadcastEvent(
   }
 }
 
-// Publish mute list (handles both public and private mutes)
+/** The mute list on screen can't be published without losing mutes. */
+export class MuteListIncompleteError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "MuteListIncompleteError";
+  }
+}
+
+/**
+ * Parse the user's own mute list. `complete` is false when it has private
+ * mutes that couldn't be decrypted, so `list` is missing them.
+ */
+export async function parseOwnMuteList(
+  event: Event,
+): Promise<{ list: MuteList; complete: boolean }> {
+  let complete = true;
+  const list = await parseMuteListEvent(event, false, [], () => {
+    complete = false;
+  });
+  return { list, complete };
+}
+
+/**
+ * Load the user's own mute list, as the base their next edits are compared
+ * against. Throws ListUnconfirmedError when no relay answered.
+ */
+export async function loadOwnMuteList(
+  pubkey: string,
+  relays: string[],
+): Promise<MuteList> {
+  const event = await readCurrentList(MUTE_LIST_KIND, pubkey, relays);
+  const { list, complete } = event
+    ? await parseOwnMuteList(event)
+    : {
+        list: { pubkeys: [], words: [], tags: [], threads: [] },
+        complete: true,
+      };
+  setMuteListBase({ pubkey, eventId: event?.id ?? null, list, complete });
+  return list;
+}
+
+// The user's edits, applied to the version now on relays
+async function resolveMuteEdits(
+  muteList: MuteList,
+  pubkey: string,
+  current: Event | null,
+): Promise<MuteList> {
+  if (!current) return muteList;
+  const base = getMuteListBase(pubkey);
+  if (!base) {
+    throw new MuteListIncompleteError(
+      "Your mute list hasn't loaded from your relays yet, so nothing was published. Reload and try again.",
+    );
+  }
+  if (base.eventId === current.id && base.complete) return muteList;
+  const latest = await parseOwnMuteList(current);
+  if (!latest.complete) {
+    throw new MuteListIncompleteError(
+      "Your private mutes couldn't be decrypted, so nothing was published. Check your signer and try again.",
+    );
+  }
+  return mergeMuteEdits(base.list, muteList, latest.list);
+}
+
+const MUTE_TAG_NAMES = ["p", "word", "t", "e"];
+
+/**
+ * Publish mute list (handles both public and private mutes). The user's edits
+ * are applied to the newest version on their relays, so changes made in other
+ * apps are kept. Pass `replace` for a restore the user asked for, which
+ * publishes `muteList` exactly as given.
+ */
 export async function publishMuteList(
   muteList: MuteList,
   relays: string[] = DEFAULT_RELAYS,
+  { replace = false }: { replace?: boolean } = {},
 ): Promise<Event> {
   // Get current user's pubkey for encryption
   const userPubkey = await getSignerPubkey();
+  // The caller's list can change on screen while relays and the signer answer
+  const submitted = structuredClone(muteList);
 
-  // Separate public and private items
-  const { publicList, privateList } = separateMuteList(muteList);
+  return queueListEdit(MUTE_LIST_KIND, userPubkey, async () => {
+    const current = await readCurrentList(MUTE_LIST_KIND, userPubkey, relays);
+    const list = replace
+      ? submitted
+      : await resolveMuteEdits(submitted, userPubkey, current);
 
-  // Convert public items to tags
-  const tags = muteListToTags(publicList);
+    // Separate public and private items
+    const { publicList, privateList } = separateMuteList(list);
 
-  // Encrypt private items for content field (NIP-44 per spec, NIP-04 fallback)
-  const encryptedContent = await encryptPrivateMutes(privateList, userPubkey);
+    // Convert public items to tags, keeping tags Mutable doesn't manage
+    const otherTags =
+      current?.tags.filter(
+        ([name]) => !MUTE_TAG_NAMES.includes(name) && name !== "client",
+      ) ?? [];
+    const tags = [...otherTags, ...muteListToTags(publicList)];
 
-  const eventTemplate: EventTemplate = {
-    kind: MUTE_LIST_KIND,
-    tags,
-    content: encryptedContent,
-    created_at: Math.floor(Date.now() / 1000),
-  };
+    // Encrypt private items for content field (NIP-44 per spec, NIP-04 fallback)
+    const encryptedContent = await encryptPrivateMutes(privateList, userPubkey);
 
-  const signedEvent = await signEvent(eventTemplate);
-  const pool = getPool();
+    const signedEvent = await signEvent({
+      kind: MUTE_LIST_KIND,
+      tags,
+      content: encryptedContent,
+      created_at: nextCreatedAt(current),
+    });
+    await publishToRelays(getPool(), relays, signedEvent);
+    rememberList(signedEvent);
 
-  await publishToRelays(pool, relays, signedEvent);
+    if (list !== submitted) {
+      // Show the merged list, keeping any edit made while it was publishing
+      const store = useStore.getState();
+      if (store.session?.pubkey === userPubkey) {
+        store.setMuteList(mergeMuteEdits(submitted, store.muteList, list));
+      }
+    }
+    setMuteListBase({
+      pubkey: userPubkey,
+      eventId: signedEvent.id,
+      list,
+      complete: true,
+    });
 
-  return signedEvent;
+    return signedEvent;
+  });
 }
 
-// Publish follow list (kind:3)
+/**
+ * Replace the follow list (kind:3), for a restore or clone the user asked for.
+ * To follow or unfollow someone, edit the current list instead.
+ */
 export async function publishFollowList(
   followPubkeys: string[],
   relays: string[] = DEFAULT_RELAYS,
   content: string = "",
 ): Promise<Event> {
-  // Convert pubkeys to tags
-  const tags = followPubkeys.map((pubkey) => ["p", pubkey]);
-
-  const eventTemplate: EventTemplate = {
-    kind: FOLLOW_LIST_KIND,
-    tags,
-    content, // Usually empty or relay metadata JSON
-    created_at: Math.floor(Date.now() / 1000),
-  };
-
-  const signedEvent = await signEvent(eventTemplate);
-  const pool = getPool();
-
-  await publishToRelays(pool, relays, signedEvent);
-
-  return signedEvent;
+  const userPubkey = await getSignerPubkey();
+  return queueListEdit(FOLLOW_LIST_KIND, userPubkey, async () => {
+    const current = await readCurrentList(FOLLOW_LIST_KIND, userPubkey, relays);
+    const signedEvent = await signEvent({
+      kind: FOLLOW_LIST_KIND,
+      tags: followPubkeys.map((pubkey) => ["p", pubkey]),
+      content, // Usually empty or relay metadata JSON
+      created_at: nextCreatedAt(current),
+    });
+    await publishToRelays(getPool(), relays, signedEvent);
+    rememberList(signedEvent);
+    return signedEvent;
+  });
 }
 
 // Search for public mute lists by author
@@ -2185,73 +2300,60 @@ export async function fetchFollowList(
   return null;
 }
 
+/**
+ * The user's follows, confirmed by their relays, for a backup before an edit.
+ * Throws rather than returning an empty list that only means "not loaded".
+ */
+export async function getConfirmedFollows(
+  pubkey: string,
+  relays: string[] = DEFAULT_RELAYS,
+): Promise<string[]> {
+  const current = await readCurrentList(FOLLOW_LIST_KIND, pubkey, relays);
+  if (!current) throw new FollowListUnavailableError();
+  return current.tags
+    .filter((tag) => tag[0] === "p" && tag[1])
+    .map((tag) => tag[1]);
+}
+
 // Remove a user from follow list
 export async function unfollowUser(
   targetPubkey: string,
   relays: string[] = DEFAULT_RELAYS,
 ): Promise<Event> {
-  // Fetch current follow list
-  const currentFollowList = await fetchFollowList(
-    await getSignerPubkey(),
-    relays,
-  );
-
-  // Filter out the target pubkey from the follow list
-  const tags = currentFollowList
-    ? currentFollowList.tags.filter(
-        (tag) => tag[0] === "p" && tag[1] !== targetPubkey,
-      )
-    : [];
-
-  const eventTemplate: EventTemplate = {
-    kind: FOLLOW_LIST_KIND,
-    tags,
-    content: currentFollowList?.content || "",
-    created_at: Math.floor(Date.now() / 1000),
-  };
-
-  const signedEvent = await signEvent(eventTemplate);
-  const pool = getPool();
-
-  await publishToRelays(pool, relays, signedEvent);
-
-  return signedEvent;
+  return unfollowMultipleUsers([targetPubkey], relays);
 }
 
-// Remove multiple users from follow list (optimized - publishes once)
+/**
+ * Remove multiple users from follow list (optimized - publishes once). Never
+ * publishes unless the current list was found: starting from nothing would
+ * unfollow everyone.
+ */
 export async function unfollowMultipleUsers(
   targetPubkeys: string[],
   relays: string[] = DEFAULT_RELAYS,
 ): Promise<Event> {
-  // Fetch current follow list
-  const currentFollowList = await fetchFollowList(
-    await getSignerPubkey(),
-    relays,
-  );
+  const userPubkey = await getSignerPubkey();
+  return queueListEdit(FOLLOW_LIST_KIND, userPubkey, async () => {
+    const current = await readCurrentList(FOLLOW_LIST_KIND, userPubkey, relays);
+    if (!current) throw new FollowListUnavailableError();
 
-  // Create a Set of target pubkeys for efficient lookup
-  const targetSet = new Set(targetPubkeys);
+    // Remove only the targets, keeping every other tag
+    const targetSet = new Set(targetPubkeys);
+    const tags = current.tags.filter(
+      (tag) => tag[0] !== "p" || !targetSet.has(tag[1]),
+    );
+    if (tags.length === current.tags.length) return current;
 
-  // Filter out all target pubkeys from the follow list
-  const tags = currentFollowList
-    ? currentFollowList.tags.filter(
-        (tag) => tag[0] === "p" && !targetSet.has(tag[1]),
-      )
-    : [];
-
-  const eventTemplate: EventTemplate = {
-    kind: FOLLOW_LIST_KIND,
-    tags,
-    content: currentFollowList?.content || "",
-    created_at: Math.floor(Date.now() / 1000),
-  };
-
-  const signedEvent = await signEvent(eventTemplate);
-  const pool = getPool();
-
-  await publishToRelays(pool, relays, signedEvent);
-
-  return signedEvent;
+    const signedEvent = await signEvent({
+      kind: FOLLOW_LIST_KIND,
+      tags,
+      content: current.content,
+      created_at: nextCreatedAt(current),
+    });
+    await publishToRelays(getPool(), relays, signedEvent);
+    rememberList(signedEvent);
+    return signedEvent;
+  });
 }
 
 // Check if a user is in the follow list
@@ -4563,8 +4665,14 @@ export async function massMuteAndUnfollowDomain(
 ): Promise<{ muteEvent: Event; followEvent: Event }> {
   console.log(`🚫 Mass muting and unfollowing ${pubkeys.length} users`);
 
+  // Don't mute anyone if the unfollow can't go ahead
+  await getConfirmedFollows(userPubkey, relays);
+
   // 1. Add all pubkeys to mute list (if not already muted)
-  const updatedMuteList = { ...currentMuteList };
+  const updatedMuteList = {
+    ...currentMuteList,
+    pubkeys: [...currentMuteList.pubkeys],
+  };
 
   for (const pubkey of pubkeys) {
     const alreadyMuted = updatedMuteList.pubkeys.some(
@@ -4585,28 +4693,7 @@ export async function massMuteAndUnfollowDomain(
   console.log("✅ Mute list published");
 
   // 3. Update follow list to remove all these pubkeys
-  const currentFollowList = await fetchFollowList(userPubkey, relays);
-
-  if (!currentFollowList) {
-    throw new Error("Failed to fetch current follow list");
-  }
-
-  // Filter out all the pubkeys we're unfollowing
-  const updatedTags = currentFollowList.tags.filter(
-    (tag) => tag[0] === "p" && !pubkeys.includes(tag[1]),
-  );
-
-  const followEventTemplate: EventTemplate = {
-    kind: FOLLOW_LIST_KIND,
-    tags: updatedTags,
-    content: currentFollowList.content || "",
-    created_at: Math.floor(Date.now() / 1000),
-  };
-
-  const followEvent = await signEvent(followEventTemplate);
-  const pool = getPool();
-
-  await publishToRelays(pool, relays, followEvent);
+  const followEvent = await unfollowMultipleUsers(pubkeys, relays);
 
   console.log("✅ Follow list updated");
 

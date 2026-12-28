@@ -29,7 +29,7 @@ import {
   unfollowMultipleUsers,
   searchProfiles,
   fetchProfile,
-  getFollowListPubkeys,
+  getConfirmedFollows,
 } from "@/lib/nostr";
 import { backupService } from "@/lib/backupService";
 import { getDisplayName, getErrorMessage } from "@/lib/utils/format";
@@ -290,7 +290,7 @@ export default function Reciprocals({
       setProgress("Creating backup...");
 
       // Get current follows
-      const currentFollows = await getFollowListPubkeys(
+      const currentFollows = await getConfirmedFollows(
         session.pubkey,
         session.relays,
       );
@@ -377,7 +377,7 @@ export default function Reciprocals({
 
     try {
       // Get current follows and create backup first
-      const currentFollows = await getFollowListPubkeys(
+      const currentFollows = await getConfirmedFollows(
         session.pubkey,
         session.relays,
       );

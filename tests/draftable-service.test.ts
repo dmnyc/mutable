@@ -27,6 +27,13 @@ vi.mock("@/lib/nostr", () => ({
   getExpandedRelayList: (relays: string[]) => relays,
   normalizeRelayList: (relays: string[]) => relays,
 }));
+vi.mock("@/lib/currentList", () => ({
+  readCurrentList: nostr.fetchFollowList,
+  rememberList: vi.fn(),
+  nextCreatedAt: () => 200,
+  queueListEdit: (_kind: number, _pubkey: string, edit: () => unknown) =>
+    edit(),
+}));
 vi.mock("@/lib/backupService", () => ({ backupService: backups }));
 
 import {
